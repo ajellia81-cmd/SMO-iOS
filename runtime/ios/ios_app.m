@@ -453,6 +453,7 @@ int main(int argc, char *argv[]) {
         printf("ios: addresses 0x%llx .. 0x%llx (the game is placed at 0x%llx)\n", (unsigned long long)vi.min_address, (unsigned long long)vi.max_address, (unsigned long long)SMO_LAYOUT_GUEST_BASE);
     }
     set_language();
+    setenv("SMO_CRASH_DUMP", "0x100", 0);          /* iOS port, while it is brought up: a crash also prints what the guest registers point to and the guest call stack (env.txt can change it) */
     read_env_txt();
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
