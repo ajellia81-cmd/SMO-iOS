@@ -164,7 +164,12 @@ void plat_gate_reacquire_(void);
 #define PLAT_GATE_OUT() int pg_held_ = plat_gate_core_ >= 0; if (pg_held_) plat_gate_release_()
 #define PLAT_GATE_IN() do { if (pg_held_) plat_gate_reacquire_(); } while (0)
 static inline void plat_mutex_lock(plat_mutex *m) {
-    if (plat_gate_core_ >= 0 && pthread_mutex_trylock(m) != 0) { plat_gate_release_(); pthread_mutex_lock(m); plat_gate_reacquire_(); return; }
+    /* a gate holder takes a free lock at once (trylock: that IS the lock; locking again would count a recursive lock twice
+     * and the one unlock would leave it held for good); a held lock is waited for without the gate */
+    if (plat_gate_core_ >= 0) {
+        if (pthread_mutex_trylock(m) == 0) return;
+        plat_gate_release_(); pthread_mutex_lock(m); plat_gate_reacquire_(); return;
+    }
     pthread_mutex_lock(m);
 }
 #else
