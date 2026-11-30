@@ -30,6 +30,8 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #elif defined(__ANDROID__)
 #define VK_USE_PLATFORM_ANDROID_KHR
+#elif defined(SMO_IOS)
+#define VK_USE_PLATFORM_METAL_EXT                         /* iOS port: MoltenVK, a CAMetalLayer surface */
 #endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -61,6 +63,13 @@ void display_before_present(void);
 #define VK_LOADER_NAME "libvulkan.so"
 #define VK_SURFACE_EXT "VK_KHR_android_surface"
 #define VKF_SURFACE(X) X(VkResult, vkCreateAndroidSurfaceKHR, (VkInstance, const VkAndroidSurfaceCreateInfoKHR *, const VkAllocationCallbacks *, VkSurfaceKHR *))
+#elif defined(SMO_IOS)
+/* iOS port: MoltenVK is linked into the app (an iOS app loads no driver of its own): its functions are looked up in the
+ * process itself (plat_dlopen(NULL); the link keeps them exported). The "window" handed around is the CAMetalLayer of
+ * the game's view (runtime/ios/ios_app.m). */
+#define VK_LOADER_NAME NULL
+#define VK_SURFACE_EXT "VK_EXT_metal_surface"
+#define VKF_SURFACE(X) X(VkResult, vkCreateMetalSurfaceEXT, (VkInstance, const VkMetalSurfaceCreateInfoEXT *, const VkAllocationCallbacks *, VkSurfaceKHR *))
 #endif
 #define VKF(X) \
     X(VkResult, vkEnumerateInstanceLayerProperties, (uint32_t *, VkLayerProperties *)) \
@@ -219,7 +228,7 @@ static int swapchain_create(void) {
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.gpu, V.surface, &caps);
     if (r != VK_SUCCESS) vk_fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", r);
     VkExtent2D ext = caps.currentExtent;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     /* Android port: the picture is turned by the present pass (nvn_vk_draw.c present_pass), not by the compositor: letting
      * the compositor do it (preTransform IDENTITY) cost about 100 ms a frame on the emulator. The images then have the
      * display's natural orientation: the window's size, width and height swapped for a quarter turn. */
@@ -254,7 +263,7 @@ static int swapchain_create(void) {
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     if (!V.rot && (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)) ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     ci.imageUsage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     {   static int said;
@@ -274,7 +283,7 @@ static int swapchain_create(void) {
     return 1;                                            /* the views (Android) are made at the first present: swapchain_views */
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 /* Android port: the activity's window can go away (the app goes to the background) and come back as another window.
  * android_main.c calls android_window_changed on the activity's thread; the job runs on the render thread, between
  * two of its jobs, and the call returns once it is done: the old window is no longer used when TERM_WINDOW returns.
@@ -289,10 +298,17 @@ static void window_job(void *arg) {
     if (V.surface) { vkDestroySurfaceKHR(V.instance, V.surface, NULL); V.surface = VK_NULL_HANDLE; }
     V.hwnd = arg;
     if (!arg) { printf("nvn_vk: the window went away: presents are skipped until a new one comes\n"); return; }
+#ifdef SMO_IOS
+    VkMetalSurfaceCreateInfoEXT si;
+    memset(&si, 0, sizeof si);
+    si.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT; si.pLayer = arg;
+    r = vkCreateMetalSurfaceEXT(V.instance, &si, NULL, &V.surface);
+#else
     VkAndroidSurfaceCreateInfoKHR si;
     memset(&si, 0, sizeof si);
     si.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR; si.window = arg;
     r = vkCreateAndroidSurfaceKHR(V.instance, &si, NULL, &V.surface);
+#endif
     if (r != VK_SUCCESS) { printf("nvn_vk: no surface for the new window (%s)\n", vk_result_name(r)); V.surface = VK_NULL_HANDLE; return; }
     VkBool32 can = VK_FALSE;
     vkGetPhysicalDeviceSurfaceSupportKHR(V.gpu, V.family, V.surface, &can);
@@ -337,9 +353,15 @@ int nvn_vk_init(void *hwnd) {
     uint32_t niext = 128;
     r = vkEnumerateInstanceExtensionProperties(NULL, &niext, iext);
     if (r != VK_SUCCESS && r != VK_INCOMPLETE) vk_fatal("vkEnumerateInstanceExtensionProperties", r);
-    const char *exts[4], *layers[1];
+    const char *exts[6], *layers[1];
     uint32_t next = 0, nlayers = 0;
     exts[next++] = "VK_KHR_surface"; exts[next++] = VK_SURFACE_EXT;
+    int portability = 0;
+#ifdef SMO_IOS
+    /* iOS port: MoltenVK is a portability implementation: the instance asks for it, or it is not enumerated */
+    if (has_name(iext, niext, "VK_KHR_portability_enumeration")) { exts[next++] = "VK_KHR_portability_enumeration"; portability = 1; }
+    if (has_name(iext, niext, "VK_KHR_get_physical_device_properties2")) exts[next++] = "VK_KHR_get_physical_device_properties2";
+#endif
     if (!has_name(iext, niext, "VK_KHR_surface") || !has_name(iext, niext, VK_SURFACE_EXT)) { printf("nvn_vk: the Vulkan loader has no VK_KHR_surface / %s\n", VK_SURFACE_EXT); fflush(stdout); plat_exit((int)5); }
     { const char *e = getenv("SMO_VK_VALIDATE"); V.validate = e && atoi(e) != 0; }
     if (V.validate) {
@@ -358,6 +380,7 @@ int nvn_vk_init(void *hwnd) {
     memset(&ici, 0, sizeof ici);
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO; ici.pApplicationInfo = &app;
     ici.enabledLayerCount = nlayers; ici.ppEnabledLayerNames = layers; ici.enabledExtensionCount = next; ici.ppEnabledExtensionNames = exts;
+    if (portability) ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     r = vkCreateInstance(&ici, NULL, &V.instance);
     if (r != VK_SUCCESS) vk_fatal("vkCreateInstance", r);
     if (V.validate) {
@@ -379,6 +402,12 @@ int nvn_vk_init(void *hwnd) {
     si.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR; si.hinstance = GetModuleHandleA(NULL); si.hwnd = hwnd;
     r = vkCreateWin32SurfaceKHR(V.instance, &si, NULL, &V.surface);
     if (r != VK_SUCCESS) vk_fatal("vkCreateWin32SurfaceKHR", r);
+#elif defined(SMO_IOS)
+    VkMetalSurfaceCreateInfoEXT si;
+    memset(&si, 0, sizeof si);
+    si.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT; si.pLayer = hwnd;
+    r = vkCreateMetalSurfaceEXT(V.instance, &si, NULL, &V.surface);
+    if (r != VK_SUCCESS) vk_fatal("vkCreateMetalSurfaceEXT", r);
 #else
     VkAndroidSurfaceCreateInfoKHR si;
     memset(&si, 0, sizeof si);
@@ -541,7 +570,7 @@ int nvn_vk_init(void *hwnd) {
            ok ? "" : " (the window has no area yet: created at the first present)");
     fflush(stdout);
     V.alive = 1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     g_vk_started = 1;
 #endif
     vkd_init();

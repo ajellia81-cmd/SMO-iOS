@@ -23,7 +23,9 @@
 static int64_t now_posix(void) { return (int64_t)_time64(NULL); }
 static int local_tm(struct tm *out, const time_t *t) { return _localtime64_s(out, t) == 0; }
 #else
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
 #include <unistd.h>
 static int64_t now_posix(void) { return (int64_t)time(NULL); }
 static int local_tm(struct tm *out, const time_t *t) { return localtime_r(t, out) != NULL; }

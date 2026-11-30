@@ -648,7 +648,7 @@ static void hid_setup(void) {
     if (!g_x_synth && !(backend && !plat_stricmp(backend, "xinput"))) {
         g_sdl_pad = nnpad_init();
         if (g_sdl_pad) { g_keyboard_player = nnpad_keyboard_player(); printf("nn::hid: pads through %s; keyboard = player %d\n",
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
                                                                      "Android input (touch, controllers)",
 #else
                                                                      "SDL3",

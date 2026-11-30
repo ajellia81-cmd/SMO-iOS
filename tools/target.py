@@ -11,6 +11,7 @@ runtime lie in the host's address space (guest pointers are host pointers, so th
 console = the Switch's own addresses (0x71_0000_0000 ..); android = 0x40_0000_0000 .., below what Android maps on its
 own (its libraries and heap above 0x70_0000_0000, the zygote's executable somewhere in 0x55 .. 0x65_0000_0000). The
 android layout lifts into build/android/lift and writes its tables into build/android/gen; the rest is shared.
+ios = 0x8_0000_0000 .., inside the 63 GB an iOS app can map (build/ios/lift, build/ios/gen; tools/ios/build_ios.py).
 """
 import os
 
@@ -23,7 +24,11 @@ DUMP_KIND = 'base' if IS_BASE else 'update'          # also the key of the packa
 DUMP = os.path.join(REPO, 'build', 'dump', DUMP_KIND)
 LAYOUT = os.environ.get('SMO_LAYOUT') or 'console'
 _BASES = {'console': (0x7100000000, 0x7300000000, 0x7400000000, 0x7500000000),
-          'android': (0x4000000000, 0x4100000000, 0x4200000000, 0x4300000000)}
+          'android': (0x4000000000, 0x4100000000, 0x4200000000, 0x4300000000),
+          # iOS port (2026-11-30): an iOS app's address space ends below 0xFC0000000 (63 GB) unless the extended
+          # virtual addressing entitlement raises it, so the four ranges sit at 32..48 GB, above what dyld, the
+          # shared cache and the first heaps take (0x1_0000_0000 .. 0x3_0000_0000)
+          'ios': (0x800000000, 0x900000000, 0xa00000000, 0xb00000000)}
 if LAYOUT not in _BASES:
     raise SystemExit('SMO_LAYOUT=%s: not a layout (%s)' % (LAYOUT, ', '.join(_BASES)))
 GUEST_BASE, IMPORT_BASE, HOSTFN_BASE, SDK_BASE = _BASES[LAYOUT]

@@ -1203,7 +1203,7 @@ static int cpredict_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SMO_VK_CPREDICT");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         on = e ? atoi(e) != 0 : 0;
 #else
         on = e ? atoi(e) != 0 : 1;
@@ -1877,7 +1877,7 @@ static const char *first_prep_marker(void) {
 }
 static void first_prep_init(void) {
     g_fp_state = 0;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     if (getenv("SMO_VK_HOLD_BUDGET_S") || plat_exists(vkc_file(first_prep_marker()))) return;
     g_fp_state = 1; g_fp_t0 = tk();
     printf("nvn_vk: first-start preparation: the game waits for its %d programs, with a progress bar (no %s yet)\n", FIRST_PREP_PROGRAMS, vkc_file(first_prep_marker()));
@@ -1925,7 +1925,7 @@ void nvn_vk_first_prep_skip(void) {
     fflush(stdout);
 }
 static int set_over_budget(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     /* 0.5.1, THE BAR AGAIN WHEN THE CACHE LACKS THE STAGES (GitHub issue 42, an Infinix X6720B, Mali-G57 MC2): the marker of a
      * finished preparation was there, but the game's programs were not in the cache (another translation, or stage files
      * gone), so each program on the Joy-Con screen held the game about 20 ms behind a black screen; the player saw a black
@@ -1943,7 +1943,7 @@ static int set_over_budget(void) {
     if (g_fp_state == 3) return 1;
     if (g_set_budget_tk < 0) {
         const char *e = getenv("SMO_VK_HOLD_BUDGET_S");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         int s = e ? atoi(e) : 90;
 #else
         int s = e ? atoi(e) : 0;
@@ -2035,7 +2035,7 @@ static int hold_scan(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SMO_VK_HOLD_SCAN");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         on = e ? atoi(e) != 0 : 0;
 #else
         on = e ? atoi(e) != 0 : 1;

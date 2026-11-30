@@ -15,7 +15,17 @@
 /* 0.2, Android: the settings the 60 fps mode was measured with on a Galaxy S24 Ultra (Cascade, one run each: 58.1 fps at 310 MHz against 44.6 at
  * 231 MHz with the old defaults, which stay on the other platforms). None of them needs a particular chipset: mailbox falls back when a GPU
  * does not offer it. An existing graphics.ini keeps its values. */
-#ifdef __ANDROID__
+#if defined(SMO_IOS)
+/* iOS port (2026-11-30): the player's display spec. The picture is shown at every refresh of a 60 Hz display (vsync = on:
+ * FIFO; the app does not ask for ProMotion's 120 Hz, so each 60 fps frame stays exactly one refresh), and drawn at the
+ * screen's own height (resolution_scale = screen: 1320 lines on an iPhone 18 Pro Max, the width following the screen's
+ * shape through widescreen). The rest as Android's. */
+#define DEF_VSYNC "on"
+#define DEF_SCALE "screen"
+#define DEF_BOOST "on"
+#define DEF_AA "fxaa"
+#define DEF_SHARPEN "75"
+#elif defined(__ANDROID__)
 #define DEF_VSYNC "mailbox"
 #define DEF_SCALE "1.00"
 #define DEF_BOOST "on"
@@ -213,6 +223,7 @@ static int opt_key(GfxOptions *o, const char *key, const char *val) {
     else if (!plat_stricmp(key, "vsync")) o->present = !plat_stricmp(val, "on") ? 1 : !plat_stricmp(val, "off") ? 2 : !plat_stricmp(val, "mailbox") ? 3 : 0;
     else if (!plat_stricmp(key, "gpu")) { if (plat_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
     else if (!plat_stricmp(key, "console_mode")) o->handheld = !plat_stricmp(val, "handheld");
+    else if (!plat_stricmp(key, "resolution_scale") && !plat_stricmp(val, "screen")) o->scale = -1.0f;      /* iOS port: the screen's height, worked out below */
     else if (!plat_stricmp(key, "resolution_scale")) { float v = (float)atof(val); o->scale = !plat_stricmp(val, "auto") ? 0.0f : v > 0 ? v : o->scale; }
     else if (!plat_stricmp(key, "anisotropic_filtering")) { int v = atoi(val); o->aniso = v == 2 || v == 4 || v == 8 || v == 16 ? v : 0; }
     else if (!plat_stricmp(key, "frame_time_overlay")) o->overlay = !plat_stricmp(val, "on") || !strcmp(val, "1");
@@ -258,7 +269,9 @@ static void opt_load(void) {
     memset(o, 0, sizeof *o);
     o->widescreen = 1;      /* 0.5.5: on by default (smo_widescreen.c); graphics.ini widescreen = off turns it off */
     o->width = 1280; o->height = 720; o->scale = 0.0f; o->window_mode = 3; o->fps_counter = 1; o->dynres = 1; o->boost = 1; o->diag_off = 1; o->fsr_sharp = 0.9f; o->gsr_sharp = 0.5f; o->fps_size = 1.0f;
-#ifdef __ANDROID__
+#if defined(SMO_IOS)
+    o->present = 1; o->scale = -1.0f; o->boost = 2; o->fxaa = 1; o->sharpen = 0.75f;     /* iOS port: as DEF_* above (vsync = on, resolution_scale = screen) */
+#elif defined(__ANDROID__)
     o->present = 3; o->scale = 1.0f; o->boost = 2; o->fxaa = 1; o->sharpen = 0.75f;      /* as DEF_* above: a file without these keys */
 #endif
     opt_path(o->path);
@@ -280,6 +293,13 @@ static void opt_load(void) {
         if (!opt_key(o, key, val)) unknown++;
     }
     if (f) fclose(f);
+    if (o->scale < 0.0f) {       /* iOS port: resolution_scale = screen: the game's own height (docked 900, handheld 720) scaled to the window's */
+        int ww = 0, wh = 0;
+        float base = o->handheld ? 720.0f : 900.0f;
+        o->scale = plat_window_size(NULL, &ww, &wh) && wh > 0 ? (float)wh / base : 1.0f;
+        if (o->scale > 2.0f) o->scale = 2.0f;
+        printf("graphics options: resolution_scale = screen: %.4f (the window is %dx%d, the game's height %d)\n", o->scale, ww, wh, (int)base);
+    }
     if (o->fps30) { if (!o->fps_cap) o->fps_cap = 30; o->fps30 = 0; }      /* 0.2.8: frame_rate = 30 from before (the launcher rewrites it as fps_cap 30 with steady_speed on) */
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->aniso = 0; o->present = 0;

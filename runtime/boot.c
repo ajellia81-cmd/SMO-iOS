@@ -263,7 +263,7 @@ void main_stack_report(void) {
 static void guest_main(void *arg) {
     g_guest_main_tid = plat_tid();
     (void)arg;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     { void android_perf_add_thread(void); android_perf_add_thread(); }     /* android_perf.c: performance hints */
 #endif
     static Ctx c;
@@ -313,7 +313,7 @@ static void guest_main(void *arg) {
     print_import_summary(stdout);
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 int smo_main(int argc, char **argv) {
 #else
 int main(int argc, char **argv) {

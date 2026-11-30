@@ -683,6 +683,10 @@ static void peek_handler(int sig, siginfo_t *si, void *uc) {
     __atomic_store_n(&g_peek_done, 1, __ATOMIC_RELEASE);
 }
 int host_stack_of_thread(int tid, char *out, size_t n) {
+#ifdef __APPLE__
+    /* iOS port: no tgkill and no real-time signals on Darwin: another thread's host stack is not read (diagnostics only) */
+    (void)tid; return n ? snprintf(out, n, "    (another thread's host stack is not read on iOS)\n") : 0;
+#else
     static int lock;
     if (!tid || !n) return 0;
     while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) plat_sleep_ms(1);
@@ -717,6 +721,7 @@ int host_stack_of_thread(int tid, char *out, size_t n) {
     }
     __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
     return w;
+#endif
 }
 static void posix_crash(const char *what, uintptr_t fault, uintptr_t pc) {
     Dl_info di;

@@ -20,18 +20,29 @@
 #ifdef __ANDROID__
 #include <android/log.h>
 #endif
+#ifdef __APPLE__
+/* iOS port: the Darwin stand-ins for /proc, memfd, process_vm_readv and the Linux ucontext */
+#include <mach/mach.h>
+#include <mach/vm_map.h>
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
+#include <os/log.h>
+#include <sys/time.h>
+#include <sys/ucontext.h>
+#define MAP_FIXED_NOREPLACE 0                /* Darwin takes addr as a hint without MAP_FIXED: checked below (p != addr) */
+#endif
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 static void log_drain(void);                        /* below: the log pump has written everything before the process goes */
 #endif
 void plat_exit(int code) {
     fflush(stdout);
     fflush(stderr);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     log_drain();
 #endif
     _exit(code);
@@ -46,7 +57,12 @@ void plat_sleep_ns(int64_t ns) {
 /* ---------------------------------------------------------------- aligned heap blocks
  * Bionic's and glibc's malloc return 16-byte aligned blocks on 64-bit hosts, so alignments up to 16 are plain malloc
  * (and realloc keeps them); larger ones come from posix_memalign. free() releases both. */
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define malloc_usable_size(p) malloc_size(p)
+#else
 #include <malloc.h>
+#endif
 void *plat_aligned_malloc(size_t size, size_t align) {
     if (align <= 16) return malloc(size);
     void *p = NULL;
@@ -129,6 +145,31 @@ static MapEnt *g_maps;
 static int g_nmaps, g_maps_cap;
 static int64_t g_maps_time;
 static pthread_mutex_t g_maps_lock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef __APPLE__
+static void maps_read(void) {                       /* iOS port: the task's regions from the kernel (no /proc) */
+    g_nmaps = 0;
+    vm_address_t addr = 0;
+    for (;;) {
+        vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj = MACH_PORT_NULL;
+        if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj) != KERN_SUCCESS) break;
+        if (g_nmaps == g_maps_cap) {
+            int cap = g_maps_cap ? 2 * g_maps_cap : 4096;
+            MapEnt *n = realloc(g_maps, (size_t)cap * sizeof *n);
+            if (!n) break;
+            g_maps = n; g_maps_cap = cap;
+        }
+        g_maps[g_nmaps].lo = (uintptr_t)addr;
+        g_maps[g_nmaps].hi = (uintptr_t)(addr + size);
+        g_maps[g_nmaps].prot = (info.protection & VM_PROT_READ ? PLAT_PROT_R : 0) | (info.protection & VM_PROT_WRITE ? PLAT_PROT_W : 0) | (info.protection & VM_PROT_EXECUTE ? PLAT_PROT_X : 0);
+        g_nmaps++;
+        addr += size;
+    }
+    g_maps_time = plat_now_ns();
+}
+#else
 static void maps_read(void) {
     FILE *f = fopen("/proc/self/maps", "r");
     char line[512];
@@ -152,6 +193,7 @@ static void maps_read(void) {
     fclose(f);
     g_maps_time = plat_now_ns();
 }
+#endif
 static int maps_find(uintptr_t a) {
     int lo = 0, hi = g_nmaps - 1;
     while (lo <= hi) {
@@ -185,7 +227,14 @@ int plat_vm_query(const void *addr, plat_vm_info *out) {
 int plat_readable(const void *addr, size_t n) {
     static _Thread_local int fds[2] = {-1, -1};
     if ((uintptr_t)addr < 0x10000) return 0;
+#ifdef __APPLE__
+    if (fds[0] < 0) {                                     /* no pipe2 on Darwin */
+        if (pipe(fds) != 0) { fds[0] = fds[1] = -1; return 0; }
+        for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
+    }
+#else
     if (fds[0] < 0 && pipe2(fds, O_NONBLOCK | O_CLOEXEC) != 0) return 0;
+#endif
     const char *p = addr;
     size_t ps = plat_page_size();
     char sink[64];
@@ -205,12 +254,30 @@ int plat_readable(const void *addr, size_t n) {
     return 1;
 }
 
+#ifdef __APPLE__
+int plat_read_safe(void *dst, const void *src, size_t n) {    /* iOS port: the kernel copies, an unmapped page fails */
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)src, (vm_size_t)n, (vm_address_t)dst, &got) == KERN_SUCCESS && got == n;
+}
+#else
 #include <sys/uio.h>
 int plat_read_safe(void *dst, const void *src, size_t n) {
     struct iovec l = {dst, n}, r = {(void *)src, n};
     return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
 }
+#endif
 
+#ifdef __APPLE__
+void plat_process_memory(size_t *resident, size_t *private_bytes, size_t *peak_resident) {     /* iOS port: task_info */
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    memset(&vi, 0, sizeof vi);
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &count);
+    if (resident) *resident = (size_t)vi.resident_size;
+    if (private_bytes) *private_bytes = (size_t)vi.phys_footprint;      /* what jetsam counts against the app's limit */
+    if (peak_resident) *peak_resident = (size_t)vi.resident_size_peak;
+}
+#else
 void plat_process_memory(size_t *resident, size_t *private_bytes, size_t *peak_resident) {
     unsigned long long size = 0, res = 0, shared = 0;
     FILE *f = fopen("/proc/self/statm", "r");
@@ -227,7 +294,34 @@ void plat_process_memory(size_t *resident, size_t *private_bytes, size_t *peak_r
         }
     }
 }
+#endif
 
+#ifdef __APPLE__
+/* iOS port: shared memory as a Mach memory entry (no memfd; a file in tmp would be written back to the flash). The entry is
+ * anonymous and sparse like a memfd: a page costs memory once it is touched. vm_map puts views of it anywhere or over a
+ * reservation (VM_FLAGS_OVERWRITE replaces what is mapped there, as MAP_FIXED does). */
+struct plat_shm { mach_port_t entry; size_t size; };
+
+plat_shm *plat_shm_create(size_t size) {
+    memory_object_size_t sz = (memory_object_size_t)size;
+    mach_port_t entry = MACH_PORT_NULL;
+    kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &sz, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE, &entry, MACH_PORT_NULL);
+    if (kr != KERN_SUCCESS || sz < size) { printf("plat: no shared memory of %zu MB (Mach memory entry: %d)\n", size >> 20, (int)kr); return NULL; }
+    plat_shm *s = calloc(1, sizeof *s);
+    s->entry = entry;
+    s->size = size;
+    return s;
+}
+
+void *plat_shm_map(plat_shm *s, size_t offset, size_t size, void *addr) {
+    vm_address_t a = (vm_address_t)addr;
+    kern_return_t kr = vm_map(mach_task_self(), &a, (vm_size_t)size, 0, addr ? VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE : VM_FLAGS_ANYWHERE,
+                              s->entry, (vm_offset_t)offset, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+    return kr == KERN_SUCCESS ? (void *)a : NULL;
+}
+
+void plat_shm_unmap(void *addr, size_t size) { vm_deallocate(mach_task_self(), (vm_address_t)addr, (vm_size_t)size); }
+#else
 struct plat_shm { int fd; size_t size; };
 
 plat_shm *plat_shm_create(size_t size) {
@@ -246,6 +340,7 @@ void *plat_shm_map(plat_shm *s, size_t offset, size_t size, void *addr) {
 }
 
 void plat_shm_unmap(void *addr, size_t size) { munmap(addr, size); }
+#endif
 
 /* ---------------------------------------------------------------- threads */
 struct plat_thread { pthread_t t; plat_thread_fn fn; void *arg; volatile uint32_t tid; char name[16]; plat_event *done; };
@@ -269,7 +364,11 @@ static void *thread_main(void *p) {
         }
     }
     t->tid = plat_tid();
+#ifdef __APPLE__
+    if (t->name[0]) pthread_setname_np(t->name);          /* Darwin: the calling thread only */
+#else
     if (t->name[0]) pthread_setname_np(pthread_self(), t->name);
+#endif
     t->fn(t->arg);
     plat_event_set(t->done);
     return NULL;
@@ -304,7 +403,17 @@ void plat_thread_set_priority(plat_thread *t, int prio) {
      * times 10), as the console runs only the highest-priority ready thread of a core */
     static const int k_nice[6] = {10, 4, -2, -8, -14, -19};
     int i = prio < -2 ? 0 : prio > 3 ? 5 : prio + 2;
+#ifdef __APPLE__
+    /* iOS port: Darwin has no nice value per thread id; the calling thread gets the matching QoS class instead (other
+     * threads keep theirs: the console's cores set their own priority when they start) */
+    if (!t || t->tid == plat_tid()) {
+        static const qos_class_t k_qos[6] = {QOS_CLASS_UTILITY, QOS_CLASS_UTILITY, QOS_CLASS_USER_INITIATED, QOS_CLASS_USER_INITIATED, QOS_CLASS_USER_INTERACTIVE, QOS_CLASS_USER_INTERACTIVE};
+        pthread_set_qos_class_self_np(k_qos[i], 0);
+    }
+    (void)k_nice;
+#else
     setpriority(PRIO_PROCESS, (id_t)(t ? t->tid : plat_tid()), k_nice[i]);
+#endif
     if (!t || t->tid == plat_tid()) t_prio = prio;
 }
 int plat_thread_get_priority(void) { return t_prio; }
@@ -343,7 +452,11 @@ void plat_thread_set_affinity(plat_thread *t, uint64_t cpu_mask) {
 void plat_thread_set_name(const char *name) {
     char n[16];
     snprintf(n, sizeof n, "%s", name);
+#ifdef __APPLE__
+    pthread_setname_np(n);
+#else
     pthread_setname_np(pthread_self(), n);
+#endif
 }
 
 int plat_cpu_count(void) {
@@ -447,7 +560,11 @@ int plat_file_stamp(const char *path, uint64_t *size, uint64_t *mtime) {
     struct stat st;
     if (stat(path, &st) != 0) return 0;
     if (size) *size = (uint64_t)st.st_size;
+#ifdef __APPLE__
+    if (mtime) *mtime = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
     if (mtime) *mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+#endif
     return 1;
 }
 
@@ -487,9 +604,15 @@ const char *plat_exe_dir(void) {
     static char dir[PLAT_MAX_PATH];
     if (g_data_root[0]) return g_data_root;
     if (!dir[0]) {
+#ifdef __APPLE__
+        uint32_t sz = sizeof dir;
+        if (_NSGetExecutablePath(dir, &sz) == 0) { char *s = strrchr(dir, '/'); if (s) *s = 0; }
+        else snprintf(dir, sizeof dir, ".");
+#else
         ssize_t n = readlink("/proc/self/exe", dir, sizeof dir - 1);
         if (n > 0) { dir[n] = 0; char *s = strrchr(dir, '/'); if (s) *s = 0; }
         else snprintf(dir, sizeof dir, ".");
+#endif
     }
     return dir;
 }
@@ -512,7 +635,7 @@ void *plat_dlopen(const char *name) { return dlopen(name, RTLD_NOW | RTLD_LOCAL)
 void *plat_dlsym(void *lib, const char *name) { return dlsym(lib ? lib : RTLD_DEFAULT, name); }
 
 /* ---------------------------------------------------------------- logging */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 static int g_log_pipe[2];
 static FILE *g_log_file;
 static volatile int g_log_pumping;
@@ -528,14 +651,22 @@ static void *log_pump(void *arg) {
         for (ssize_t i = 0; i < n; i++) {
             if (buf[i] == '\n' || used == sizeof line - 1) {
                 line[used] = 0;
+#ifdef __ANDROID__
                 __android_log_write(ANDROID_LOG_INFO, "smo", line);
+#else
+                os_log(OS_LOG_DEFAULT, "smo: %{public}s", line);    /* iOS port: the unified log (Console.app) */
+#endif
                 used = 0;
                 if (buf[i] == '\n') continue;
             }
             line[used++] = buf[i];
         }
     }
+#ifdef __ANDROID__
     if (used) { line[used] = 0; __android_log_write(ANDROID_LOG_INFO, "smo", line); }
+#else
+    if (used) { line[used] = 0; os_log(OS_LOG_DEFAULT, "smo: %{public}s", line); }
+#endif
     __atomic_store_n(&g_log_pumping, 0, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -552,7 +683,7 @@ static void log_drain(void) {
 void plat_log_init(const char *log_path) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     if (log_path) g_log_file = fopen(log_path, "w");
     if (pipe(g_log_pipe) == 0) {
         dup2(g_log_pipe[1], 1);
@@ -572,13 +703,17 @@ static void (*g_report)(const char *, uintptr_t, uintptr_t);
 uintptr_t plat_crash_link;
 static void crash_handler(int sig, siginfo_t *si, void *uc_) {
     uintptr_t pc = 0;
-#if defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    pc = (uintptr_t)((ucontext_t *)uc_)->uc_mcontext->__ss.__pc;
+#elif defined(__aarch64__)
     pc = (uintptr_t)((ucontext_t *)uc_)->uc_mcontext.pc;
 #elif defined(__x86_64__)
     pc = (uintptr_t)((ucontext_t *)uc_)->uc_mcontext.gregs[REG_RIP];
 #endif
     /* the caller of the faulting code: after a call through a null or bad pointer the pc says nothing, the link does */
-#if defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+    plat_crash_link = (uintptr_t)((ucontext_t *)uc_)->uc_mcontext->__ss.__lr;
+#elif defined(__aarch64__)
     plat_crash_link = (uintptr_t)((ucontext_t *)uc_)->uc_mcontext.regs[30];
 #elif defined(__x86_64__)
     {
@@ -656,6 +791,17 @@ int plat_cpu_now(void) { int c = sched_getcpu(); return c < 0 ? 0 : c; }
 #endif
 
 #ifndef _WIN32
+#ifdef __APPLE__
+double plat_process_age_s(void) {                      /* iOS port: the process's start time from sysctl */
+    struct kinfo_proc kp;
+    size_t len = sizeof kp;
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0) return 0;
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    return (double)(now.tv_sec - kp.kp_proc.p_starttime.tv_sec) + (now.tv_usec - kp.kp_proc.p_starttime.tv_usec) / 1e6;
+}
+#else
 double plat_process_age_s(void) {
     char buf[1024];
     double up = 0;
@@ -674,4 +820,5 @@ double plat_process_age_s(void) {
     long hz = sysconf(_SC_CLK_TCK);
     return start && hz > 0 ? up - (double)start / (double)hz : 0;
 }
+#endif
 #endif

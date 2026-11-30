@@ -83,6 +83,59 @@ static inline void plat_exit(int code) { ExitProcess((UINT)code); }
 #include <ctype.h>
 #include <limits.h>
 #include <sys/syscall.h>
+#ifdef __APPLE__
+/* iOS port (2026-11-30): Darwin is POSIX but not Linux. SMO_IOS selects the mobile paths the Android port added
+ * (the build also passes -DSMO_IOS=1); the Linux-only calls the runtime makes get Darwin stand-ins here. */
+#include <TargetConditionals.h>
+#include <errno.h>
+#if TARGET_OS_IOS && !defined(SMO_IOS)
+#define SMO_IOS 1
+#endif
+/* no processor affinity on Darwin: the calls answer "refused" and the callers go on without pinning */
+typedef struct { uint64_t bits; } cpu_set_t;
+#define CPU_SETSIZE 64
+#define CPU_ZERO(s) ((s)->bits = 0)
+#define CPU_SET(i, s) ((s)->bits |= 1ull << (i))
+#define CPU_ISSET(i, s) (((s)->bits >> (i)) & 1)
+#define CPU_COUNT(s) __builtin_popcountll((s)->bits)
+static inline int sched_getaffinity(int pid, size_t n, cpu_set_t *s) { (void)pid; (void)n; (void)s; errno = ENOTSUP; return -1; }
+static inline int sched_setaffinity(int pid, size_t n, const cpu_set_t *s) { (void)pid; (void)n; (void)s; errno = ENOTSUP; return -1; }
+static inline int sched_getcpu(void) { return -1; }
+/* pthread_cond_clockwait (glibc 2.30 / Android API 30) is not in Darwin: the absolute CLOCK_MONOTONIC time becomes a
+ * relative wait, which Darwin measures on its monotonic clock as well */
+static inline int smo_cond_clockwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abs_mono) {
+    struct timespec now, rel;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int64_t ns = ((int64_t)abs_mono->tv_sec - now.tv_sec) * 1000000000 + (abs_mono->tv_nsec - now.tv_nsec);
+    if (ns <= 0) return ETIMEDOUT;
+    rel.tv_sec = (time_t)(ns / 1000000000); rel.tv_nsec = (long)(ns % 1000000000);
+    return pthread_cond_timedwait_relative_np(c, m, &rel);
+}
+#define pthread_cond_clockwait(c, m, clk, t) smo_cond_clockwait((c), (m), (t))
+/* clock_nanosleep is not in Darwin: an absolute CLOCK_MONOTONIC deadline becomes a relative nanosleep (display.c's
+ * refresh clock; nanosleep wakes within some tens of microseconds on iOS) */
+#ifndef TIMER_ABSTIME
+#define TIMER_ABSTIME 1
+#endif
+static inline int smo_clock_nanosleep(clockid_t clk, int flags, const struct timespec *t, struct timespec *rem) {
+    struct timespec rel = *t;
+    if (flags & TIMER_ABSTIME) {
+        struct timespec now;
+        clock_gettime(clk, &now);
+        int64_t ns = ((int64_t)t->tv_sec - now.tv_sec) * 1000000000 + (t->tv_nsec - now.tv_nsec);
+        if (ns <= 0) return 0;
+        rel.tv_sec = (time_t)(ns / 1000000000); rel.tv_nsec = (long)(ns % 1000000000);
+    }
+    return nanosleep(&rel, rem) == 0 ? 0 : errno;
+}
+#define clock_nanosleep smo_clock_nanosleep
+/* getrandom (Linux 3.17) is not in Darwin: arc4random_buf never fails and needs no file */
+#include <stdlib.h>
+#include <sys/types.h>
+static inline ssize_t smo_getrandom(void *buf, size_t n, unsigned flags) { (void)flags; arc4random_buf(buf, n); return (ssize_t)n; }
+#define getrandom smo_getrandom
+static inline uint32_t smo_darwin_tid(void) { uint64_t t = 0; pthread_threadid_np(NULL, &t); return (uint32_t)t; }
+#endif
 #define PLAT_MAX_PATH 1024
 #define PLAT_EXPORT __attribute__((visibility("default")))
 #define PLAT_IMPORT
@@ -133,7 +186,11 @@ static inline void plat_sleep_ms(uint32_t ms) {
     while (nanosleep(&t, &t) != 0) {}
 }
 static inline void plat_yield(void) { sched_yield(); }
+#ifdef __APPLE__
+static inline uint32_t plat_tid(void) { return smo_darwin_tid(); }
+#else
 static inline uint32_t plat_tid(void) { return (uint32_t)gettid(); }
+#endif
 static inline uint32_t plat_pid(void) { return (uint32_t)getpid(); }
 void plat_exit(int code) __attribute__((noreturn));
 static inline char *plat_strlwr(char *s) { for (char *p = s; *p; p++) *p = (char)tolower((unsigned char)*p); return s; }

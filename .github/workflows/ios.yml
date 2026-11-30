@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The iOS build on GitHub's macOS runners (docs/IOS.md). This repository holds source code only and may be public.
+#   check: no game files: the runtime and the iOS host are compiled for arm64 iOS (also on every push).
+#   ipa:   the game's code from your own dump (release "dump" of the PRIVATE repository <this repository>-private:
+#          dump.zip = the build/dump folder of `scripts/setup.py --only extract`), lifted and compiled here; the app goes
+#          to that private repository's release "latest". Nothing made from the game is kept in THIS repository or its
+#          caches: the lift cache is a release asset of the private repository too.
+# Secret PRIVATE_REPO_TOKEN: a fine-grained token for the private repository only, Contents: Read and write.
+name: iOS build
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = compile check without game files; ipa = the app from the private repository's dump"
+        type: choice
+        options: [check, ipa]
+        default: check
+  push:
+    branches: [main]
+    paths: ["runtime/**", "tools/ios/**", "tools/lifter/**", "tools/target.py", "packaging/ios/**", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ github.event.inputs.mode || 'check' }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 340
+    env:
+      MODE: ${{ github.event.inputs.mode || 'check' }}
+      PRIVATE_REPO: ${{ github.repository }}-private
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          python3 -m pip install --quiet Pillow
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Dependencies cache (SDL3, MoltenVK, shaderc for iOS; no game data)
+        uses: actions/cache@v4
+        with:
+          path: build/ios/deps
+          key: ios-deps-${{ hashFiles('tools/ios/build_ios.py', 'tools/ios/patch_sdl_ios.py', 'tools/ios/sdl/*') }}
+
+      - name: Compile check
+        if: env.MODE == 'check'
+        run: python3 tools/ios/build_ios.py --check
+
+      - name: Your dump (private repository)
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::error::the secret PRIVATE_REPO_TOKEN is missing (docs/IOS.md)"; exit 1; fi
+          mkdir -p build/private
+          gh release download dump -R "$PRIVATE_REPO" -p dump.zip -D build/private --clobber
+          unzip -q -o build/private/dump.zip -d build/private/unz
+          # the zip holds the dump folder (base/, version.json), at its top or inside dump/ or build/dump/
+          d=$(dirname "$(find build/private/unz -name version.json -maxdepth 4 | head -1)")
+          [ -f "$d/base/elf/main.elf" ] || { echo "::error::dump.zip has no base/elf/main.elf next to version.json (docs/IOS.md)"; exit 1; }
+          rm -rf build/dump && mkdir -p build && mv "$d" build/dump
+          rm -rf build/private/unz build/private/dump.zip
+          gh release download dump -R "$PRIVATE_REPO" -p icon.png -D build/private --clobber 2>/dev/null && echo "SMO_ICON=$PWD/build/private/icon.png" >> "$GITHUB_ENV" || true
+          python3 - <<'EOF'
+          import json
+          v = json.load(open('build/dump/version.json'))
+          print('dump:', {k: (p.get('display_version') or p.get('version')) for k, p in v.items() if isinstance(p, dict)})
+          EOF
+
+      - name: Lift cache (private repository)
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          key=$(python3 tools/ios/cache_key.py)
+          echo "LIFT_KEY=$key" >> "$GITHUB_ENV"
+          gh release view cache -R "$PRIVATE_REPO" >/dev/null 2>&1 || gh release create cache -R "$PRIVATE_REPO" --title "build cache" --notes "The iOS build's lifted and compiled game code (from your dump). Private: keep it so." >/dev/null
+          if gh release download cache -R "$PRIVATE_REPO" -p "lift-$key.tar.gz" -D build/private --clobber 2>/dev/null; then
+            tar -xzf "build/private/lift-$key.tar.gz" && rm -f "build/private/lift-$key.tar.gz"
+            echo "lift cache $key restored"; echo "LIFT_CACHED=1" >> "$GITHUB_ENV"
+          else
+            echo "no lift cache $key: the game is lifted and compiled in this run (an hour or more)"
+          fi
+
+      - name: Build the app
+        if: env.MODE == 'ipa'
+        run: python3 tools/ios/build_ios.py
+
+      - name: Save the lift cache (private repository)
+        if: env.MODE == 'ipa' && env.LIFT_CACHED != '1'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          tar -czf "build/private/lift-$LIFT_KEY.tar.gz" build/functions build/ios/lift build/ios/gen build/ios/lift.key build/ios/obj/main
+          for a in $(gh release view cache -R "$PRIVATE_REPO" --json assets -q '.assets[].name' | grep '^lift-' | grep -v "$LIFT_KEY"); do gh release delete-asset cache "$a" -R "$PRIVATE_REPO" -y; done
+          gh release upload cache "build/private/lift-$LIFT_KEY.tar.gz" -R "$PRIVATE_REPO" --clobber
+
+      - name: The app to the private repository (release "latest")
+        if: env.MODE == 'ipa'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+        run: |
+          gh release view latest -R "$PRIVATE_REPO" >/dev/null 2>&1 || gh release create latest -R "$PRIVATE_REPO" --title "SMO for iOS" --notes "Built from your own dump: for you only." >/dev/null
+          gh release upload latest build/ios/SMO.ipa -R "$PRIVATE_REPO" --clobber
+          gh release edit latest -R "$PRIVATE_REPO" --notes "Built $(date -u +%Y-%m-%dT%H:%MZ) from ${GITHUB_SHA::7} (${{ github.repository }}). From your own dump: for you only. Install with LiveContainer (docs/IOS.md)."
+          echo "SMO.ipa: https://github.com/$PRIVATE_REPO/releases/tag/latest"

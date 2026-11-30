@@ -228,7 +228,7 @@ static int console_cores(void) {
          * Free as well (200 us at 900 MB free and no heat, 11 ms at "severe"), so the pinning was not their main cause. A file
          * that still says free runs fixed and says so; SMO_OS_CONSOLE_CORES=0 remains for tests. */
         int free_cores = 0;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         {   const GfxOptions *go = gfx_options(); if (!cc && go->free_cores) printf("nn::os: graphics.ini cpu_cores = free is no longer used (it let the game crash): the console core model stays on\n"); }
 #endif
         {   /* 0.4.1: the processors the system lets this process use (a tester's Xiaomi ran pinned threads elsewhere) */
@@ -250,7 +250,7 @@ static int console_cores(void) {
                 for (int i = 0; i < 64; i++) if (CPU_ISSET(i, &set)) proc |= (uintptr_t)1 << i;
                 (void)sys; }
 #endif
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
             /* Android port: the fastest processor is kept for the render thread (os_render_cpu_mask), which replays every draw
              * and was the bottleneck; the console's three cores take the next three (measured on a Galaxy S24 Ultra, opening
              * cutscene: 23 -> 26 fps with the render thread on the Cortex-X4). SMO_OS_HOST_CPUS overrides. */
@@ -386,7 +386,7 @@ static void thread_main(void *arg) {
     t_thread = o->key;
     plat_thread_set_priority(NULL, host_priority(o->priority));     /* the thread sets its own scheduling before any guest code */
     apply_sched(NULL, 1, o->core_mask);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     { void android_perf_add_thread(void); android_perf_add_thread(); }     /* android_perf.c: the game's threads get performance hints */
 #endif
     Ctx *c = new_ctx(o->stack + o->stack_size);
@@ -617,7 +617,7 @@ static const char *wm_name(uint64_t key, char *buf, size_t n) {
     return buf;
 }
 static void wm_signal(Obj *o) { if (g_wm > 0) { o->sig_by = t_thread; o->sig_t = wm_now(); } }
-#if defined(__ANDROID__) || defined(__linux__)
+#if defined(__ANDROID__) || defined(SMO_IOS) || defined(__linux__)
 #include <dirent.h>
 /* 0.3.13: with every nn_waitmap report, each busy thread's CPU use over the same span and the processor it ran on last
  * (/proc/self/task/<tid>/stat: utime, stime, processor), and once the processors' top clocks: whether the game's helper threads

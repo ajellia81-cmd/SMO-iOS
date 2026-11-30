@@ -1,0 +1,426 @@
+/* ios_app.m - the iOS host: the app, its window, the game's thread, sound, the background, the phone's sensors.
+ *
+ * iOS port (2026-11-30); the Android host it stands in for is runtime/android/android_main.c, and the runtime sees the
+ * same plat_window_* / plat_audio_open / android_* calls. The player's spec (iPhone 18 Pro Max):
+ *   - SCREEN: the whole display at its own pixels (2868 x 1320, SDL_WINDOW_HIGH_PIXEL_DENSITY; SDL's UIKit window is
+ *     made high density anyway by tools/ios/patch_sdl_ios.py), landscape only, no status bar, the home indicator dimmed.
+ *     The game draws at the screen's shape (widescreen) and height (graphics.ini resolution_scale = screen).
+ *   - 60 Hz: the app does not ask for ProMotion's 120 Hz (no CADisableMinimumFrameDurationOnPhone in Info.plist): every
+ *     frame of a 60 fps game is one refresh; vsync = on (FIFO) presents at the refresh.
+ *   - BACKGROUND: iOS ends an app that uses the GPU in the background. When the app stops being active (control centre,
+ *     app switcher, home) the game is held (display_background_hold: no refresh is signalled, so it does not catch up
+ *     later), the renderer lets go of the window (android_window_changed(NULL): the GPU's work finished, the swapchain
+ *     gone) and the sound stops. Back in the foreground: a new surface, the sound opened again (iOS may hand back a
+ *     silent old output), the pads' haptics made ready again, the game let go. The notifications are UIKit's own, so
+ *     this works inside LiveContainer too, where SDL does not see them.
+ *   - The heat state and memory warnings go into the log.
+ * The game runs on a thread of its own (64 MB stack, as on Android); the main thread runs UIKit and SDL's events. */
+#import <UIKit/UIKit.h>
+#import <CoreMotion/CoreMotion.h>
+#import <QuartzCore/QuartzCore.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <SDL3/SDL_metal.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "plat.h"
+#include "../android/android_host.h"
+#include "ios_host.h"
+
+static SDL_Window *g_win;
+static SDL_MetalView g_view;
+static void *volatile g_layer;                      /* the CAMetalLayer: the "window" the renderer is given */
+static volatile int g_active, g_pix_w, g_pix_h, g_game_started, g_quit;
+static volatile float g_inset[4];
+static char g_docs[PLAT_MAX_PATH];
+static int g_landscape_left;                        /* the interface's orientation, for the motion axes */
+static volatile int g_battery[3] = {-1, -1, 0};      /* temperature x10 (none on iOS), level %, charging */
+
+int ios_app_active(void) { return g_active; }
+float ios_safe_inset(int side) { return side >= 0 && side < 4 ? g_inset[side] : 0; }
+const char *ios_documents(void) { return g_docs; }
+
+/* ---------------------------------------------------------------- plat.h: the window */
+void *plat_window_wait(void) {
+    while (!g_layer) usleep(1000);
+    return g_layer;
+}
+int plat_window_size(void *win, int *w, int *h) {
+    (void)win;
+    if (g_pix_w <= 0 || g_pix_h <= 0) return 0;
+    *w = g_pix_w; *h = g_pix_h;
+    return 1;
+}
+int plat_window_minimized(void *win) { (void)win; return !g_active; }
+int plat_window_focused(void) { return g_active; }      /* the Recomp menu is ours too: the game is held by it, not "obscured" */
+void plat_window_set_title(void *win, const char *title) {
+    (void)win;
+    static uint64_t last;
+    uint64_t now = plat_ms64();
+    if (now - last >= 10000) { last = now; printf("%s\n", title); }
+}
+void plat_keep_screen_on(int on) {
+    dispatch_async(dispatch_get_main_queue(), ^{ UIApplication.sharedApplication.idleTimerDisabled = on ? YES : NO; });
+}
+void plat_show_message(const char *title, const char *text) { printf("%s: %s\n", title, text); }
+int guide_show(const char *url) { (void)url; return 0; }      /* the game's Help pages: no web view (nnapplet.c reports it) */
+
+/* a hardware keyboard (nnhid.c's keys): SDL's key state, read as it is */
+int plat_key_down(int vk) {
+    const bool *k = SDL_GetKeyboardState(NULL);
+    if (!k) return 0;
+    SDL_Scancode s = SDL_SCANCODE_UNKNOWN;
+    if (vk >= 'A' && vk <= 'Z') s = (SDL_Scancode)(SDL_SCANCODE_A + (vk - 'A'));
+    else if (vk >= '1' && vk <= '9') s = (SDL_Scancode)(SDL_SCANCODE_1 + (vk - '1'));
+    else if (vk == '0') s = SDL_SCANCODE_0;
+    else switch (vk) {
+        case PLAT_VK_RETURN: s = SDL_SCANCODE_RETURN; break;
+        case PLAT_VK_BACK: s = SDL_SCANCODE_BACKSPACE; break;
+        case PLAT_VK_LEFT: s = SDL_SCANCODE_LEFT; break;
+        case PLAT_VK_UP: s = SDL_SCANCODE_UP; break;
+        case PLAT_VK_RIGHT: s = SDL_SCANCODE_RIGHT; break;
+        case PLAT_VK_DOWN: s = SDL_SCANCODE_DOWN; break;
+        case PLAT_VK_ESCAPE: s = SDL_SCANCODE_ESCAPE; break;
+        case PLAT_VK_SPACE: s = SDL_SCANCODE_SPACE; break;
+        case PLAT_VK_F1: s = SDL_SCANCODE_F1; break;
+        default: break;
+    }
+    return s != SDL_SCANCODE_UNKNOWN && k[s];
+}
+
+/* ---------------------------------------------------------------- the Android host's other calls, for iOS */
+void android_meminfo(long *total_kb, long *avail_kb) {
+    *total_kb = (long)(NSProcessInfo.processInfo.physicalMemory >> 10);
+    *avail_kb = (long)(os_proc_available_memory() >> 10);      /* what this app may still use before iOS ends it */
+}
+void android_perf_add_thread(void) {}                 /* no hint sessions on iOS: the threads' QoS (plat_thread_set_priority) */
+void android_perf_frame(void) {}
+/* the performance overlay's items (nvn_vk_draw.c): {cpu %, chip temperature x10, game MB, used MB, total MB, battery
+ * temperature x10, battery %, charging, heat state, headroom}; -1 = not known on iOS */
+void android_ovstats(int out[10]) {
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    memset(&vi, 0, sizeof vi);
+    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n);
+    long total = (long)(NSProcessInfo.processInfo.physicalMemory >> 20);
+    long avail = (long)(os_proc_available_memory() >> 20);
+    out[0] = -1; out[1] = -1;
+    out[2] = (int)(vi.phys_footprint >> 20);
+    out[3] = (int)(total - avail);
+    out[4] = (int)total;
+    out[5] = g_battery[0]; out[6] = g_battery[1]; out[7] = g_battery[2];
+    out[8] = (int)NSProcessInfo.processInfo.thermalState;      /* 0 nominal .. 3 critical */
+    out[9] = -1;
+}
+
+/* ---------------------------------------------------------------- sound: an SDL audio stream the device pulls */
+static plat_audio_fill g_fill;
+static void *g_fill_ud;
+static int g_rate = 48000, g_channels = 2;
+static SDL_AudioStream *g_astream;
+static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static void SDLCALL audio_cb(void *ud, SDL_AudioStream *s, int additional, int total) {
+    (void)ud; (void)total;
+    static int16_t buf[1024 * 8];
+    int frames = additional / (int)(sizeof(int16_t) * g_channels);
+    while (frames > 0) {
+        int n = frames < 1024 ? frames : 1024;
+        g_fill(buf, n, g_fill_ud);
+        SDL_PutAudioStreamData(s, buf, n * (int)sizeof(int16_t) * g_channels);
+        frames -= n;
+    }
+}
+static int audio_start(void) {                       /* g_audio_lock held */
+    SDL_AudioSpec spec = {SDL_AUDIO_S16, g_channels, g_rate};
+    g_astream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_cb, NULL);
+    if (!g_astream) { printf("audio: no output (%s)\n", SDL_GetError()); return 0; }
+    SDL_ResumeAudioStreamDevice(g_astream);
+    printf("audio: SDL %d Hz %d channels, started\n", g_rate, g_channels);
+    return 1;
+}
+int plat_audio_open(int rate, int channels, plat_audio_fill fill, void *ud) {
+    pthread_mutex_lock(&g_audio_lock);
+    g_fill = fill; g_fill_ud = ud; g_rate = rate; g_channels = channels;
+    int ok = g_active ? audio_start() : 1;           /* in the background: opened when the app is back */
+    pthread_mutex_unlock(&g_audio_lock);
+    return ok;
+}
+static void audio_pause(void) {
+    pthread_mutex_lock(&g_audio_lock);
+    if (g_astream) { SDL_PauseAudioStreamDevice(g_astream); SDL_DestroyAudioStream(g_astream); g_astream = NULL; printf("audio: stopped (the app is not active)\n"); }
+    pthread_mutex_unlock(&g_audio_lock);
+}
+static void audio_resume(void) {
+    pthread_mutex_lock(&g_audio_lock);
+    if (g_fill && !g_astream) audio_start();        /* a new output: iOS can hand back the old one silent */
+    pthread_mutex_unlock(&g_audio_lock);
+}
+
+/* ---------------------------------------------------------------- the phone's sensors (CoreMotion) */
+static CMMotionManager *g_motion;
+int ios_motion_wanted(void);                          /* nnpad_ios.c: controls.ini motion = on */
+static void motion_start(void) {
+    if (!g_motion) g_motion = [CMMotionManager new];
+    if (!ios_motion_wanted() || g_motion.deviceMotionActive) return;
+    if (!g_motion.deviceMotionAvailable) { static int said; if (!said++) printf("motion: this device has no motion sensors\n"); return; }
+    g_motion.deviceMotionUpdateInterval = 1.0 / 120.0;
+    [g_motion startDeviceMotionUpdatesToQueue:[NSOperationQueue new] withHandler:^(CMDeviceMotion *m, NSError *e) {
+        if (!m) return;
+        /* CoreMotion's device axes (portrait: x right, y up, z out; accelerations in G, gravity pointing down) to the
+         * screen's axes in landscape and Android's sign (the reaction to gravity, in m/s^2: what nnpad_ios.c expects) */
+        float dx = (float)(m.gravity.x + m.userAcceleration.x), dy = (float)(m.gravity.y + m.userAcceleration.y), dz = (float)(m.gravity.z + m.userAcceleration.z);
+        float gx = (float)m.rotationRate.x, gy = (float)m.rotationRate.y, gz = (float)m.rotationRate.z;
+        float a[3], g[3];
+        if (g_landscape_left) { a[0] = dy; a[1] = -dx; g[0] = gy; g[1] = -gx; }       /* the device's top to the right */
+        else { a[0] = -dy; a[1] = dx; g[0] = -gy; g[1] = gx; }                         /* the device's top to the left */
+        a[2] = dz; g[2] = gz;
+        for (int i = 0; i < 3; i++) a[i] *= -9.80665f;
+        ios_motion(a, g);
+    }];
+    printf("motion: phone sensors on (the console's motion controls)\n");
+}
+static void motion_stop(void) { if (g_motion.deviceMotionActive) [g_motion stopDeviceMotionUpdates]; }
+
+/* ---------------------------------------------------------------- the background */
+static void app_pause(const char *why) {             /* main thread */
+    if (!g_active) return;
+    g_active = 0;
+    printf("ios: the app is %s: the game is held, nothing is drawn, the sound stops\n", why);
+    display_background_hold(1);
+    audio_pause();
+    motion_stop();
+    if (g_game_started) android_window_changed(NULL);     /* returns once the GPU's work is done and the swapchain is gone */
+    if (g_game_started) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ nvn_vk_pcache_save("the app went to the background"); });
+    fflush(stdout);
+}
+static void app_resume(void) {                       /* main thread */
+    if (g_active || !g_layer) return;
+    g_active = 1;
+    printf("ios: the app is active again: a new surface, the sound opened again, the game goes on\n");
+    if (g_game_started) android_window_changed(g_layer);
+    audio_resume();
+    motion_start();
+    ios_pads_warm();
+    display_background_hold(0);
+    fflush(stdout);
+}
+static void observe_app(void) {
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    NSOperationQueue *q = NSOperationQueue.mainQueue;
+    [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_pause("inactive"); }];
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_pause("in the background"); }];
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_resume(); }];
+    [nc addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:q usingBlock:^(NSNotification *n) {
+        (void)n;
+        static const char *const k[4] = {"nominal", "fair", "serious", "critical"};
+        NSProcessInfoThermalState s = NSProcessInfo.processInfo.thermalState;
+        printf("ios: heat state %s\n", s <= 3 ? k[s] : "?");
+    }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:q usingBlock:^(NSNotification *n) {
+        (void)n;
+        int s[10]; android_ovstats(s);
+        printf("ios: MEMORY WARNING: the game uses %d MB, %ld MB left before iOS ends the app\n", s[2], (long)(os_proc_available_memory() >> 20));
+        fflush(stdout);
+    }];
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+}
+static void battery_poll(void) {                     /* main thread, every 2 s: the performance overlay's battery */
+    UIDevice *d = UIDevice.currentDevice;
+    g_battery[1] = d.batteryLevel >= 0 ? (int)(d.batteryLevel * 100.0f + 0.5f) : -1;
+    g_battery[2] = d.batteryState == UIDeviceBatteryStateCharging || d.batteryState == UIDeviceBatteryStateFull;
+}
+void ios_request_quit(void) {                         /* the menu's Exit (main thread) */
+    printf("smo: leaving the game: waiting for any save in progress\n");
+    fs_quiesce();
+    nvn_vk_pcache_save("the game is left");
+    printf("smo: leaving the game: done\n");
+    fflush(stdout);
+    plat_exit(0);
+}
+
+/* ---------------------------------------------------------------- the window's size, its safe area, the orientation */
+static void window_metrics(void) {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(g_win, &w, &h);
+    if (w < h) { int t = w; w = h; h = t; }           /* landscape only: a portrait answer during the turn is turned */
+    g_pix_w = w; g_pix_h = h;
+    android_touch_aspect((float)w / (float)h);
+    SDL_Rect safe;
+    int pw = 0, ph = 0;
+    SDL_GetWindowSize(g_win, &pw, &ph);
+    if (pw > 0 && ph > 0 && SDL_GetWindowSafeArea(g_win, &safe)) {
+        g_inset[0] = (float)safe.x / pw; g_inset[1] = (float)safe.y / ph;
+        g_inset[2] = (float)(pw - safe.x - safe.w) / pw; g_inset[3] = (float)(ph - safe.y - safe.h) / ph;
+    }
+    UIWindowScene *sc = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+    if ([sc isKindOfClass:UIWindowScene.class]) g_landscape_left = sc.interfaceOrientation == UIInterfaceOrientationLandscapeLeft;
+    static int said;
+    if (said++ < 4) printf("ios: window %dx%d pixels (%dx%d points), safe area insets %.3f %.3f %.3f %.3f\n", w, h, pw, ph, g_inset[0], g_inset[1], g_inset[2], g_inset[3]);
+}
+
+/* ---------------------------------------------------------------- the game */
+int smo_main(int argc, char **argv);                  /* boot.c */
+static void *game_thread(void *arg) {
+    (void)arg;
+    static char *argv[] = {"smo", "../dump/base/elf/main.elf", NULL};
+    int code = smo_main(2, argv);
+    printf("smo_main returned %d\n", code);
+    fflush(stdout);
+    plat_exit(code);
+    return NULL;
+}
+static int need_file(const char *rel, char *missing, size_t n) {
+    char p[PLAT_MAX_PATH];
+    snprintf(p, sizeof p, "%s/%s", g_docs, rel);
+    if (plat_exists(p)) return 1;
+    size_t l = strlen(missing);
+    snprintf(missing + l, n - l, "%s\n", rel);
+    return 0;
+}
+static int game_files(char *missing, size_t n) {
+    missing[0] = 0;
+    return need_file("dump/base/elf/main.elf", missing, n) & need_file("dump/base/elf/sdk.elf", missing, n) &
+           need_file("dump/base/exefs/main.npdm", missing, n) & need_file("romfs", missing, n);
+}
+static void read_env_txt(void) {                      /* Documents/config/env.txt: KEY=VALUE lines, as on Android */
+    char p[PLAT_MAX_PATH];
+    static char line[16384];
+    snprintf(p, sizeof p, "%s/config/env.txt", g_docs);
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof line, f)) {
+        char *e = line + strlen(line);
+        while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq || eq == line) continue;
+        *eq = 0;
+        setenv(line, eq + 1, 1);
+        printf("smo: env.txt: %s=%s\n", line, eq + 1);
+    }
+    if (f) fclose(f);
+}
+static void set_language(void) {                      /* SMO_LOCALE / SMO_COUNTRY for nnmisc.c / nnmii.c, SMO_TZ for nntime.c */
+    NSLocale *l = NSLocale.currentLocale;
+    NSString *lang = NSLocale.preferredLanguages.firstObject ?: l.languageCode;
+    NSString *code = [[lang componentsSeparatedByString:@"-"] firstObject] ?: @"en";
+    NSString *country = l.countryCode;
+    char tag[16];
+    snprintf(tag, sizeof tag, country ? "%s-%s" : "%s", code.UTF8String, country.UTF8String);
+    setenv("SMO_LOCALE", tag, 0);
+    if (country) setenv("SMO_COUNTRY", country.UTF8String, 0);
+    setenv("SMO_TZ", NSTimeZone.localTimeZone.name.UTF8String, 0);
+}
+static void start_game(void) {
+    if (g_game_started) return;
+    g_game_started = 1;
+    pthread_attr_t a;
+    pthread_t t;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 64 << 20);
+    pthread_create(&t, &a, game_thread, NULL);
+    pthread_attr_destroy(&a);
+}
+static UIViewController *top_controller(void) {
+    UIWindowScene *sc = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+    UIViewController *vc = [sc isKindOfClass:UIWindowScene.class] ? sc.windows.firstObject.rootViewController : nil;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+static void show_missing(const char *missing) {
+    NSString *msg = [NSString stringWithFormat:
+        @"Put the game's files in this app's folder with the Files app (On My iPhone > %@), then open the app again.\n\nMissing:\n%s\nSee docs/IOS.md.",
+        NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"SMO", missing];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Game files missing" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Check again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; }]];
+    [top_controller() presentViewController:ac animated:YES completion:nil];
+}
+
+/* ---------------------------------------------------------------- main */
+int main(int argc, char *argv[]) {
+    (void)argc; (void)argv;
+    @autoreleasepool {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        snprintf(g_docs, sizeof g_docs, "%s", docs.UTF8String);
+    }
+    plat_set_data_root(g_docs);
+    {   char p[PLAT_MAX_PATH], prev[PLAT_MAX_PATH];
+        snprintf(p, sizeof p, "%s/bin", g_docs); plat_mkdirs(p);
+        if (chdir(p) != 0) printf("cannot enter %s\n", p);
+        snprintf(p, sizeof p, "%s/config", g_docs); plat_mkdirs(p);
+        snprintf(p, sizeof p, "%s/log.txt", g_docs);
+        snprintf(prev, sizeof prev, "%s/log.prev.txt", g_docs);
+        rename(p, prev);                              /* the run before (a crash's log survives starting again) */
+        plat_log_init(p);
+    }
+    printf("smo: iOS host, data folder %s\n", g_docs);
+    {   long t, a; android_meminfo(&t, &a); printf("ios: the phone has %ld MB of RAM, this app may use %ld MB now\n", t >> 10, a >> 10); }
+    set_language();
+    read_env_txt();
+
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");          /* dimmed: a first swipe shows it, a second leaves */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { printf("SDL_Init failed: %s\n", SDL_GetError()); fflush(stdout); return 1; }
+    g_win = SDL_CreateWindow("Super Mario Odyssey", 0, 0, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_METAL);
+    if (!g_win) { printf("no window: %s\n", SDL_GetError()); fflush(stdout); return 1; }
+    g_view = SDL_Metal_CreateView(g_win);
+    window_metrics();
+    g_layer = SDL_Metal_GetLayer(g_view);
+    {   CAMetalLayer *l = (__bridge CAMetalLayer *)g_layer;
+        l.opaque = YES;
+        l.framebufferOnly = YES;
+        l.displaySyncEnabled = YES;                    /* presents at the display's refresh (FIFO) */
+        l.maximumDrawableCount = 3;
+    }
+    g_active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    observe_app();
+    motion_start();
+    battery_poll();
+
+    char missing[1024];
+    int have = game_files(missing, sizeof missing);
+    if (have) start_game();
+    else { printf("smo: the game's files are not in %s:\n%s", g_docs, missing); show_missing(missing); }
+
+    uint64_t last_battery = plat_ms64(), last_check = plat_ms64();
+    while (!g_quit) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            switch (e.type) {
+            case SDL_EVENT_QUIT: case SDL_EVENT_TERMINATING: g_quit = 1; break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_RESIZED: case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED: window_metrics(); break;
+            case SDL_EVENT_GAMEPAD_ADDED: ios_pad_added(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_REMOVED: ios_pad_removed(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+                int down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                /* the guide (Home) button opens and closes the Recomp menu. What iOS does with that button (a short press:
+                 * the Backbone app, the game overlay) is left to iOS: only what it passes on arrives here */
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) { if (!down) ios_menu_toggle(); break; }
+                if (ios_menu_open()) ios_pad_menu_button(e.gbutton.which, e.gbutton.button, down);
+                break;
+            }
+            case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP:
+                if (!ios_menu_open()) ios_touch((uint64_t)e.tfinger.fingerID, e.tfinger.x, e.tfinger.y, e.type != SDL_EVENT_FINGER_UP);
+                else if (e.type == SDL_EVENT_FINGER_UP) ios_touch((uint64_t)e.tfinger.fingerID, e.tfinger.x, e.tfinger.y, 0);
+                break;
+            default: break;
+            }
+        }
+        ios_pad_poll_main();
+        uint64_t now = plat_ms64();
+        if (now - last_battery >= 2000) { last_battery = now; battery_poll(); }
+        if (!g_game_started && g_active && now - last_check >= 1000) {      /* the files were put in meanwhile */
+            last_check = now;
+            if (game_files(missing, sizeof missing)) { printf("smo: the game's files are there now\n"); start_game(); }
+        }
+        SDL_Delay(4);
+    }
+    printf("smo: the app is closed\n");
+    ios_request_quit();
+    return 0;
+}

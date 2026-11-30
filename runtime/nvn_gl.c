@@ -3962,7 +3962,7 @@ static uint32_t  render_thread(void * arg) {
     }
     plat_spin_mark_hot_role(1);                         /* plat.h: the render thread sets the frame rate */
     if (g_vk) {                                 /* V1 step S0: no OpenGL context, no shader workers; the jobs go to nvn_vk.c (vk_route) */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         { void android_perf_add_thread(void); android_perf_add_thread(); }     /* android_perf.c: performance hints */
 #endif
         nvn_vk_init(g_hwnd);
@@ -5623,7 +5623,7 @@ int nvn_front_tex_changed(Tex *t) {
 static int g_etcc_on = -1;
 static char g_etcc_dir[256];
 static int64_t g_etcc_disk, g_etcc_hits, g_etcc_miss, g_etcc_written, g_etcc_dropped, g_etcc_rd_bytes, g_etcc_rd_ns, g_etc_bytes, g_etc_ns, g_etc_levels, g_etcc_said;
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(SMO_IOS)
 #include <dirent.h>
 #include <pthread.h>
 #include <sys/stat.h>

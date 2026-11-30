@@ -62,3 +62,6 @@ functions*.json
 __pycache__/
 *.pyc
 .venv/
+
+# iOS port: the app icon of packaging/ios is the port's own picture (not from the game)
+!/packaging/ios/icon.png

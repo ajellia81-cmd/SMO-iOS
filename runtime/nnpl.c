@@ -33,7 +33,7 @@ static void load_font(unsigned type) {
         const char *dir = getenv("SMO_FONTS");
         snprintf(path, sizeof path, "%s" PLAT_SEP_S "%s", dir ? dir : ".." PLAT_SEP_S "sysdata" PLAT_SEP_S "fonts", font_files[type]);
         FILE *f = fopen(path, "rb");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         /* Android port: without the firmware's font (tools/extract/fw_fonts.py, pushed by tools/android/push_data.py)
          * the device's own font stands in, so the game still starts. The game's text uses its own fonts (RomFS
          * LayoutData/FontData.szs); the shared font is a fallback for system text, and the Nintendo extension symbols

@@ -56,8 +56,15 @@ static void vsync_test_key(void);
  * paces itself on the same refresh clock (display_menu_wait). */
 static volatile int32_t g_menu_hold;
 void display_menu_hold(int on) { plat_atomic_xchg(&g_menu_hold, on); }
-int display_menu_held(void) { return g_menu_hold != 0; }     /* nvn_vk_wd.c: a game held on purpose (menu, guide) is not frozen */
-static int vsync_signal_ok(void) { return !g_menu_hold; }
+/* iOS port (2026-11-30): the app in the background (or inactive: the control centre, the app switcher). The game's own
+ * VSync Count Thread counts the refreshes it is signalled, and at its next present the game runs max(count - last, 1)
+ * steps (display_clock_sample below): refreshes signalled while nothing can be drawn would come back as one burst of
+ * steps, the game fast-forwarded by the time spent away. While this hold is on no refresh is signalled, so the game waits
+ * on its vsync event and goes on where it stopped (as for the in-game menu). runtime/ios/ios_app.m sets it. */
+static volatile int32_t g_bg_hold;
+void display_background_hold(int on) { plat_atomic_xchg(&g_bg_hold, on); }
+int display_menu_held(void) { return g_menu_hold != 0 || g_bg_hold != 0; }     /* nvn_vk_wd.c: a game held on purpose (menu, guide, background) is not frozen */
+static int vsync_signal_ok(void) { return !g_menu_hold && !g_bg_hold; }
 
 /* TEST ONLY, SMO_SPEED=<n>: the refresh clock (vsync_thread) runs n times faster, 60 x n refreshes a second (any number
  * > 0; 0 = 960 a second, as fast as the PC can run the game). The game waits for a refresh before each frame and steps
@@ -383,7 +390,7 @@ static int pace_free(void) {
     if (g_pace_free < 0) {
         const char *e = getenv("SMO_PACE");
         g_pace_free = (e && !strcmp(e, "free")) || (gfx_options()->fps_cap && !gfx_options()->fps30);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         if (!e && !gfx_options()->fps30) g_pace_free = 1;
 #endif
         /* fps_cap: paced by time at 1 / fps_cap s */

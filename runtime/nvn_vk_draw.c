@@ -55,7 +55,7 @@ static struct {
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
     VkPhysicalDeviceDepthClipControlFeaturesEXT dcc;
-    const char *exts[16]; uint32_t next;
+    const char *exts[24]; uint32_t next;      /* iOS port: 16 -> 24 (VK_KHR_portability_subset added) */
     int has_vids, has_cbc, has_pv, has_iu8, has_plr, has_vad, has_push, has_eds3, debug;
     int has_gpl, ext_gpl, ext_so;
     int has_dcc;                                   /* SMO: VK_EXT_depth_clip_control (NVN depth mode NEAR_IS_MINUS_W) */
@@ -88,7 +88,7 @@ static void vkd_fail(const char *fmt, ...) {
 /* Session 11: the pipeline-library mode. SMO_VK_GPL wins (0 = whole pipelines, the path before session 9; 1 = a library per
  * stage pair, a measurement mode; 2 = a library per stage + preparation + barrier); without it VK_GPL_DEFAULT. */
 #ifndef VK_GPL_DEFAULT
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 /* Android port: whole pipelines, made when first needed and cached (Eden's way). The stage-library path compiles every
  * variation of the game's shader containers ahead: with Turnip on a Galaxy S24 Ultra its loading barrier held each frame
  * for the 120,000 jobs of a first start and the libraries ran the driver out of memory. */
@@ -112,6 +112,8 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     D.f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES; D.f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     D.f2.pNext = &D.f11; D.f11.pNext = &D.f12; D.f12.pNext = &D.f13; tail = &D.f13.pNext;
     D.exts[D.next++] = "VK_KHR_swapchain";
+    /* iOS port: MoltenVK names what Metal cannot do in VK_KHR_portability_subset; a device that offers it must have it on */
+    if (has_name(dext, ndext, "VK_KHR_portability_subset")) D.exts[D.next++] = "VK_KHR_portability_subset";
 #define EXT(flag, name, st, stype) if (has_name(dext, ndext, name)) { D.flag = 1; D.exts[D.next++] = name; D.st.sType = stype; *tail = &D.st; tail = &D.st.pNext; }
     EXT(has_vids, "VK_EXT_vertex_input_dynamic_state", vids, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT)
     EXT(has_cbc, "VK_EXT_custom_border_color", cbc, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT)
@@ -301,7 +303,7 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
 }
 
 /* ---------------------------------------------------------------- command buffers in flight */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 #define NSLOT 16                                   /* Android port: more, smaller submissions a frame (submit_chunk) */
 #else
 #define NSLOT 8
@@ -673,7 +675,7 @@ static void cmd_begin(void) {
     R.cmd = s->cmd; R.recording = 1; R.in_pass = 0; R.pipe_bound = NULL; R.dyn_dirty = R.vi_dirty = 1;
     if (g_ts_on < 0) {
         const char *e = getenv("SMO_VK_GPUTIME");      /* 0.3: on by default on Android, for the GPU time in log.txt's perf lines (2 timestamps a command buffer) */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         g_ts_on = (e ? atoi(e) != 0 : 1) && V.props.limits.timestampComputeAndGraphics;
 #else
         g_ts_on = e && atoi(e) && V.props.limits.timestampComputeAndGraphics;
@@ -757,7 +759,7 @@ static void submit_chunk(void) {
     static int every = -1;
     if (every == -1) {                             /* read once (-2, the default, is below 0 too) */
         const char *e = getenv("SMO_VK_SUBMIT_DRAWS");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         every = e ? atoi(e) : -2;                  /* -2: when the GPU has run out of work */
 #else
         every = e ? atoi(e) : 0;
@@ -782,7 +784,7 @@ static int g_ab_off;                               /* SMO_VK_AB (test): the swit
 static void inpass_split(void) {
     if (g_ip_every == -1) {
         const char *e = getenv("SMO_VK_SPLIT_PASS");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         g_ip_every = e ? atoi(e) : -2;             /* -2: when the GPU has run out of work (0.2.15) */
 #else
         g_ip_every = e ? atoi(e) : 0;
@@ -2782,7 +2784,7 @@ static int rq_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SMO_VK_REPORT_DEFER");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         on = e ? atoi(e) != 0 : 1;
 #else
         on = e ? atoi(e) != 0 : 0;
@@ -2846,7 +2848,7 @@ int nvn_vk_idle(void) {
     if (!V.alive) return 0;
     if (poll < 0) {
         const char *e = getenv("SMO_VK_IDLE_POLL");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         poll = e ? atoi(e) != 0 : 1;
 #else
         poll = e ? atoi(e) != 0 : 0;
@@ -2868,7 +2870,7 @@ static void occ_pool(void) {
     /* Android port: off by default. Waiting at the present for the frame's counts stopped the render thread until the GPU
      * had finished the frame (7 ms a frame on a Galaxy S24 Ultra in Cap Kingdom, 23-24 fps against 28-32 without); the
      * counts land when the GPU has them (cb_poll / occ_resolve without a wait), and the game reads them a frame later. */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     g_occ_present = getenv("SMO_VK_OCC_PRESENT") && atoi(getenv("SMO_VK_OCC_PRESENT"));
 #else
     g_occ_present = !getenv("SMO_VK_OCC_PRESENT") || atoi(getenv("SMO_VK_OCC_PRESENT"));
@@ -3193,7 +3195,7 @@ static void occ_publish_ready(void) {              /* every frame whose entries 
 static void occ_frame_end(void) {                  /* at a present: the entries queued so far belong to presented frames */
     if (g_occ_hold < 0) {
         const char *e = getenv("SMO_VK_OCC_HOLD");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         g_occ_hold = e ? atoi(e) != 0 : 1;
 #else
         g_occ_hold = e ? atoi(e) != 0 : 0;
@@ -4761,7 +4763,7 @@ static void exec(const Cmd *m, int depth) {
             static int cwait = -1;
             if (cwait < 0) {
                 const char *e = getenv("SMO_VK_COND_WAIT");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
                 cwait = e ? atoi(e) != 0 : 0;
 #else
                 cwait = e ? atoi(e) != 0 : 1;
@@ -5034,7 +5036,7 @@ static int scan_thread_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SMO_VK_SCAN_THREAD");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         on = e ? atoi(e) != 0 : 1;
 #else
         on = e ? atoi(e) != 0 : 0;
@@ -5618,7 +5620,7 @@ static void ovl_rot_rect(VkImageBlit *b) {
     else if (V.rot == 3) { b->dstOffsets[0].x = y0; b->dstOffsets[1].x = y1; b->dstOffsets[0].y = LW - x1; b->dstOffsets[1].y = LW - x0; }
 }
 static void swapchain_views(int make) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     for (uint32_t i = 0; i < 16; i++) {
         if (V.views[i]) { vkDestroyImageView(V.device, V.views[i], NULL); V.views[i] = VK_NULL_HANDLE; }
         if (!make || i >= V.image_count) continue;
@@ -5631,7 +5633,7 @@ static void swapchain_views(int make) {
     (void)make;
 #endif
 }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
 /* Android port: the PRESENT PASS. The game's window texture is drawn into the swapchain image by one full-screen
  * triangle: turned by V.rot (the surface's transform, so the compositor need not turn it: that cost ~100 ms a frame on
  * the emulator), in its own shape inside the window (bars cleared black), linear filtering. One pipeline per swapchain
@@ -6324,7 +6326,7 @@ static void ov_text_fill(OvBlock *ob, int fps_on) {
         if (o->fps_avg) { if (st[1] > 0) snprintf(b, sizeof b, "AVG %.1f", (double)st[1]); else snprintf(b, sizeof b, "AVG -"); ov_line(&last, n++, b, w, 1.0f); }
         if (o->fps_low) { if (st[2] > 0) { snprintf(b, sizeof b, "1%% LOW %.1f", (double)st[2]); ov_col(st[2], c); } else { snprintf(b, sizeof b, "1%% LOW -"); memcpy(c, w, sizeof w); } ov_line(&last, n++, b, c, 1.0f); }
         if (o->frame_time) { if (st[3] > 0) snprintf(b, sizeof b, "%.1f MS", (double)st[3]); else snprintf(b, sizeof b, "- MS"); ov_line(&last, n++, b, w, 1.0f); }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         if (o->ov_gpu | o->ov_cpu | o->ov_bat | o->ov_soc | o->ov_ram | o->ov_drv | o->ov_thr | o->ov_graph) {      /* 0.5.3: the items of Peanuts Native's overlay (android_ovstats.c) */
             void android_ovstats(int out[10]);
             void nvn_vk_totals(double t[10]);
@@ -6372,7 +6374,7 @@ static void ov_text_fill(OvBlock *ob, int fps_on) {
         for (int i = 0; i < n; i++) { float sc = px * last.tcol[i][3], lw = (float)(last.tcnt[i] * 6 - 1) * sc; if (lw > wmax) wmax = lw; h += 9.0f * sc; }
         last.tinfo[0] = (float)n; last.tinfo[1] = px; last.tinfo[2] = wmax; last.tinfo[3] = n ? h - 2.0f * px * last.tcol[n - 1][3] : 0.0f;
         memset(last.ginfo, 0, sizeof last.ginfo);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         if (o->ov_graph) {                           /* 0.5.3: the frame graph under the lines (gft is filled every frame below) */
             float bw = 2.0f * px, gh = 21.0f * px;
             last.ginfo[0] = 1.0f; last.ginfo[1] = h; last.ginfo[2] = bw; last.ginfo[3] = gh;
@@ -6708,7 +6710,7 @@ static void mem_report(int64_t frame) {
             snprintf(gpu, sizeof gpu, "GPU memory in use %llu MB (the driver's too), budget %llu MB", (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20));
         }
         long tk = -1, ak = -1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         void android_meminfo(long *total_kb, long *avail_kb);
         android_meminfo(&tk, &ak);
 #endif
@@ -6809,7 +6811,7 @@ swap: ;
     if (progress == 1) cmd_wait_all();             /* (mode 3, the made frame, follows its real frame in order: no wait) */
     /* The swapchain has the window texture's colour class: a blit between them then keeps the stored values (the OpenGL
      * path blits with FRAMEBUFFER_SRGB off). */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
     /* Android port: Android windows are RGBA (BGRA is often not offered, and on the emulator it came out red/blue swapped) */
     VkFormat want = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
 #else
@@ -6826,7 +6828,7 @@ swap: ;
     if (V.swapchain) {      /* the window changed size (F11, display.c): a driver need not say so with OUT_OF_DATE / SUBOPTIMAL */
         int ww = 0, wh = 0;
         uint32_t lw = V.rot & 1 ? V.extent.height : V.extent.width, lh = V.rot & 1 ? V.extent.width : V.extent.height;      /* Android port: a pre-rotated swapchain has the window's size turned (it was made again EVERY frame) */
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         if (V.win_w > 0) { lw = (uint32_t)V.win_w; lh = (uint32_t)V.win_h; }      /* 0.3.1: the window it was made for (output_size can make it smaller) */
         if (g_out_h_want != V.out_h && !(g_out_h_want >= V.win_h && !V.out_h)) { static int nl; if (nl++ < 6) printf("nvn_vk: output size: the swapchain is made again %s\n", g_out_h_want ? "at the game's picture size" : "at the screen's size"); cmd_wait_all(); swapchain_destroy(); plat_atomic_inc(&g_vk_recreated); }
         else
@@ -6860,7 +6862,7 @@ swap: ;
         if (vt) vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         cmd_begin();
         image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         int s4p[4] = {0, 0, vt ? vt->w : 0, vt ? vt->h : 0};
         if (vt && j->win->crop[2] > 0 && j->win->crop[3] > 0) memcpy(s4p, j->win->crop, sizeof s4p);
         if (vt && vt->rs && j->win->crop[2] > 0 && j->win->crop[3] > 0) {      /* track O: the crop is in the game's pixels */
@@ -6882,7 +6884,7 @@ swap: ;
             b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
             b.srcOffsets[0].x = s4[0]; b.srcOffsets[0].y = s4[1]; b.srcOffsets[1].x = s4[0] + s4[2]; b.srcOffsets[1].y = s4[1] + s4[3]; b.srcOffsets[1].z = 1;
             b.dstOffsets[1].x = (int32_t)V.extent.width; b.dstOffsets[1].y = (int32_t)V.extent.height; b.dstOffsets[1].z = 1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
             {   /* Android port: the picture keeps its shape (16:9) in a window of another one (a 20:9 phone): bars at the sides
                  * or above and below, cleared black; the touch layer is told where the picture is */
                 int W = (int)V.extent.width, H = (int)V.extent.height, w = W, h = H;
@@ -6954,7 +6956,7 @@ swap: ;
             if (lf >= 0 && frame >= lf && frame <= lt) { int64_t now = tk(); printf("nvn_vk_fgpace: frame %lld %s present, %.2f ms after the one before\n", (long long)frame, progress == 3 ? "MADE" : "real", last ? (double)(now - last) * 1000.0 / (double)plat_qpf() : 0.0); last = now; }
         }
         if (r >= 0) plat_atomic_inc(&g_win_presents);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         /* Android port: Android answers SUBOPTIMAL for more than a changed window (measured on a Galaxy S24 Ultra: the
          * swapchain was made again over and over, 14% of the render thread in a cutscene). The swapchain is made again
          * only when the surface's transform or size really changed (Google's advice for pre-rotating apps). */
@@ -6978,7 +6980,7 @@ swap: ;
         else vk_ok("vkQueuePresentKHR", r);
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) { int64_t nowt = tk(); if (g_gap_prev && nowt - g_gap_prev > g_gap_max) g_gap_max = nowt - g_gap_prev; g_gap_prev = nowt; g_wd_beat = nowt; }      /* session 12: the watchdog's heartbeat = a frame reached the window */
         if (!progress) plat_atomic_inc(&g_vk_frames);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         if (!progress) { void android_perf_frame(void); android_perf_frame(); }      /* android_perf.c: performance hints */
 #endif
         if (!progress) {                           /* 0.3.10: frame generation, the frame after this one (FIFO: the next refresh) */
@@ -6993,7 +6995,7 @@ swap: ;
         if (g_pt_frame == -2) {
             const char *e = getenv("SMO_VK_PASSTIME");
             g_pt_frame = e ? atoi(e) : -1;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
             if (!e) { g_pt_auto = 1; g_pt_frame = PT_AUTO_EVERY; }
 #endif
             if (g_pt_frame > 0) printf("nvn_vk_passtime: %s\n", !D.f12.hostQueryReset ? "per-pass GPU times not available (no host query reset on this device)" :
@@ -7321,7 +7323,7 @@ static void vkd_init(void) {
         VKC(vkCreateFence(V.device, &fi, NULL, &R.slot[i].fence));
         {   static int evp = -1;
             if (evp < 0) { const char *e = getenv("SMO_VK_EVENT_POLL");
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
                 evp = e ? atoi(e) != 0 : 1;
 #else
                 evp = e ? atoi(e) != 0 : 0;
@@ -7339,7 +7341,7 @@ static void vkd_init(void) {
          * driver every buffer is host-visible (phone RAM). SMO_VK_RING_MB=<n> sets it (at least 64). */
         const char *e = getenv("SMO_VK_RING_MB");
         if (e && atoi(e) >= 64) R.ring_size = (uint64_t)atoi(e) << 20;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SMO_IOS)
         else { void android_meminfo(long *total_kb, long *avail_kb); long t, a; android_meminfo(&t, &a); if (t > 0 && t < 10L * 1024 * 1024) R.ring_size = 128ull << 20; }
 #endif
     }

@@ -18,7 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tex_decode.h"
-#if defined(__ANDROID__) || defined(__linux__)
+#if defined(__ANDROID__) || defined(SMO_IOS) || defined(__linux__)
 #include <pthread.h>
 #endif
 
@@ -255,7 +255,7 @@ int tex_transcode_etc(int nf, const void *src, int w, int h, void *dst) {
     if (!kind || w <= 0 || h <= 0) return -1;
     int wb = (w + 3) / 4, hb = (h + 3) / 4, nt = 1;
     long long blocks = (long long)wb * hb;
-#if defined(__ANDROID__) || defined(__linux__)
+#if defined(__ANDROID__) || defined(SMO_IOS) || defined(__linux__)
     {   static int lim = -1;                         /* SMO_ETC_THREADS=<1..4> (tests) */
         if (lim < 0) { const char *e = getenv("SMO_ETC_THREADS"); lim = e ? atoi(e) : 4; lim = lim < 1 ? 1 : lim > 4 ? 4 : lim; }
         nt = blocks >= 16384 ? 4 : blocks >= 4096 ? 2 : 1;      /* 512 x 512 and up: 4; 256 x 256 and up: 2 */
@@ -268,7 +268,7 @@ int tex_transcode_etc(int nf, const void *src, int w, int h, void *dst) {
         job[i].nf = nf; job[i].kind = kind; job[i].w = w; job[i].h = h; job[i].src = src; job[i].dst = dst; job[i].rc = -1;
         job[i].by0 = (int)((long long)hb * i / nt); job[i].by1 = (int)((long long)hb * (i + 1) / nt);
     }
-#if defined(__ANDROID__) || defined(__linux__)
+#if defined(__ANDROID__) || defined(SMO_IOS) || defined(__linux__)
     pthread_t th[4];
     int started[4] = {0};
     for (int i = 1; i < nt; i++) started[i] = !pthread_create(&th[i], NULL, etc_rows, &job[i]);
