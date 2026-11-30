@@ -166,10 +166,10 @@ def step_deps():
         if not os.path.isdir(os.path.join(s, 'third_party', 'glslang')):
             run([sys.executable, os.path.join(s, 'utils', 'git-sync-deps')], cwd=s)
         b = os.path.join(DEPS, 'build-shaderc')
+        # (no *_SKIP_INSTALL: skipping SPIRV-Tools' install rules while glslang keeps its export set fails at configure time)
         cmake_ios(s, b, '-DSHADERC_SKIP_TESTS=ON', '-DSHADERC_SKIP_EXAMPLES=ON', '-DSHADERC_SKIP_COPYRIGHT_CHECK=ON',
-                  '-DSHADERC_SKIP_INSTALL=ON', '-DSPIRV_SKIP_EXECUTABLES=ON', '-DSPIRV_SKIP_TESTS=ON', '-DENABLE_GLSLANG_BINARIES=OFF',
+                  '-DSPIRV_SKIP_EXECUTABLES=ON', '-DSPIRV_SKIP_TESTS=ON', '-DENABLE_GLSLANG_BINARIES=OFF',
                   '-DGLSLANG_TESTS=OFF', '-DSPIRV_TOOLS_BUILD_STATIC=ON', '-DSHADERC_ENABLE_SHARED_CRT=OFF',
-                  '-DGLSLANG_ENABLE_INSTALL=OFF', '-DSKIP_GLSLANG_INSTALL=ON', '-DSKIP_SPIRV_TOOLS_INSTALL=ON', '-DSPIRV_HEADERS_SKIP_INSTALL=ON',
                   target='shaderc_combined')
         found = glob.glob(os.path.join(b, '**', 'libshaderc_combined.a'), recursive=True)
         if not found:
