@@ -83,7 +83,8 @@ Documents/
   (`graphics.ini`의 `resolution_scale = screen`). 무거우면 Recomp 메뉴 > Resolution에서 낮춰요.
 - 가로 모드 고정, 상태바 없음, 홈 인디케이터는 흐리게(두 번 쓸어 올리면 나가요), 화면이 꺼지지 않아요.
 - **60Hz예요.** 앱이 ProMotion 120Hz를 요청하지 않아서(Info.plist에 `CADisableMinimumFrameDurationOnPhone` 없음) 60fps의
-  각 프레임이 정확히 화면 갱신 1번 동안 보여요. 화면 갱신 신호에 맞춰 내보내요(`vsync = on`, FIFO).
+  각 프레임이 정확히 화면 갱신 1번 동안 보여요. LiveContainer 안에서는 호스트 앱의 Info.plist가 적용돼서 120Hz가 될 수 있어,
+  화면에 정확히 60Hz를 요청하는 display link도 둬요(오르타에서 120Hz일 때 프레임이 1번/3번 갱신으로 번갈아 보이며 떨렸어요). 화면 갱신 신호에 맞춰 내보내요(`vsync = on`, FIFO).
   30fps(FPS limit 30 + Steady game speed)는 갱신 2번마다 그려요.
 - 터치 버튼은 화면의 안전 영역 안(Dynamic Island, 홈 인디케이터 밖)에 놓여요.
 

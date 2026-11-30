@@ -187,6 +187,27 @@ static void motion_start(void) {
 }
 static void motion_stop(void) { if (g_motion.deviceMotionActive) [g_motion stopDeviceMotionUpdates]; }
 
+/* ---------------------------------------------------------------- 60 Hz on a ProMotion display
+ * Without CADisableMinimumFrameDurationOnPhone in Info.plist iOS keeps this app at 60 Hz. Inside LiveContainer the host
+ * app's Info.plist counts, which may allow 120 Hz: there a 60 fps game on a 120 Hz FIFO swapchain showed frames for one
+ * and three refreshes by turns (the Orta iOS port's finding). A display link asking for exactly 60 tells iOS what rate
+ * this app's frames want, so the panel runs at 60 either way. It does nothing else. */
+@interface SMORate : NSObject
+@end
+@implementation SMORate
+- (void)tick:(CADisplayLink *)l { (void)l; }
+@end
+static CADisplayLink *g_rate_link;
+static void ask_60hz(void) {
+    static SMORate *target;
+    target = [SMORate new];
+    g_rate_link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
+    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
+    else g_rate_link.preferredFramesPerSecond = 60;
+    [g_rate_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    printf("ios: the display is asked for 60 Hz (maximum %ld Hz)\n", (long)UIScreen.mainScreen.maximumFramesPerSecond);
+}
+
 /* ---------------------------------------------------------------- the background */
 static void app_pause(const char *why) {             /* main thread */
     if (!g_active) return;
@@ -379,6 +400,7 @@ int main(int argc, char *argv[]) {
     }
     g_active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     observe_app();
+    ask_60hz();
     motion_start();
     battery_poll();
 
