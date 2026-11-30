@@ -374,7 +374,7 @@ int main(int argc, char *argv[]) {
     {   CAMetalLayer *l = (__bridge CAMetalLayer *)g_layer;
         l.opaque = YES;
         l.framebufferOnly = YES;
-        l.displaySyncEnabled = YES;                    /* presents at the display's refresh (FIFO) */
+        /* (an iOS CAMetalLayer always presents at the display's refresh: displaySyncEnabled is macOS's) */
         l.maximumDrawableCount = 3;
     }
     g_active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
