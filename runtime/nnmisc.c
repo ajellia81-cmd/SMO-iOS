@@ -502,7 +502,10 @@ static void settings_CodeEqualsLanguage(Ctx *c) {         /* operator==(const La
  * SMO_LANGUAGE=<code> overrides (for example SMO_LANGUAGE=en-US). */
 static uint64_t desired_language(void) {
     static uint64_t cached;
-    static const char *const supported[] = {"ja", "en-US", "en-GB", "fr", "fr-CA", "de", "it", "es", "es-419", "zh-Hans", "zh-Hant", "ko", "nl", "ru"};
+    /* iOS port: no "ko". Korean came with update 1.1.0 (Nintendo's update history: "Added Korean language support"); game
+     * 1.0.0 has no Korean font (LayoutData/FontData) and crashed loading it on an iPhone set to Korean (null + 0x98 after
+     * EffectDataBase.szs). A Korean system gets en-US here, the language left after the match below. */
+    static const char *const supported[] = {"ja", "en-US", "en-GB", "fr", "fr-CA", "de", "it", "es", "es-419", "zh-Hans", "zh-Hant", "nl", "ru"};
     if (cached) return cached;
     char name[256] = "", pick[16] = "en-US";
     const char *env = getenv("SMO_LANGUAGE");
