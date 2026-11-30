@@ -1909,7 +1909,13 @@ int nvn_vk_first_prep(long long *done, long long *total) {
     int scan_left = fp_scan_on() && g_bq_queued > g_bq_done;
     int64_t now = tk();
     if (s != last || !last_t || !idle || (scan_left && (int64_t)g_bq_done != last_bq)) { last = s; last_t = now; last_bq = (int64_t)g_bq_done; }
-    int whole = s >= FIRST_PREP_PROGRAMS && idle && !scan_left;
+    /* iOS port: the scan fills its queue a container at a time, so for a moment it can have made all it was given while more
+     * is still to come: on an iPhone the bar ended at about half of the scan (13,146 of 29,778) and the rest ran under the
+     * game's first minutes. The scan counts as done once its queue has also not grown for 3 s. */
+    static int64_t q_seen = -1, q_t;
+    if ((int64_t)g_bq_queued != q_seen) { q_seen = (int64_t)g_bq_queued; q_t = now; }
+    int scan_settled = !fp_scan_on() || now - q_t > 3 * plat_qpf();
+    int whole = s >= FIRST_PREP_PROGRAMS && idle && !scan_left && scan_settled;
     if (whole || (s > 1000 && now - last_t > 15 * plat_qpf())) {
         g_fp_state = 2;
         printf("nvn_vk: first-start preparation %s after %.0f s: program %d, the game held %.0f s\n", whole ? "finished" : "ended, nothing new for 15 s,", (double)(now - g_fp_t0) / (double)plat_qpf(), s, (double)g_set_held_tk / (double)plat_qpf());
