@@ -434,6 +434,12 @@ plat_thread *plat_thread_start(plat_thread_fn fn, void *arg, size_t stack_size, 
     if (name) snprintf(t->name, sizeof t->name, "%s", name);
     pthread_attr_t a;
     pthread_attr_init(&a);
+#ifdef __APPLE__
+    /* iOS port: a thread made without a size gets Darwin's 512 KB, where Linux and Android give 8 MB. The shader workers
+     * (pw_main) translate deeply nested shaders with recursive code and ran out of it on an iPhone at 30% of the
+     * first-start preparation ("Thread stack size exceeded due to excessive recursion"): 8 MB, as on Linux. */
+    if (!stack_size) stack_size = 8u << 20;
+#endif
     if (stack_size) pthread_attr_setstacksize(&a, stack_size < 65536 ? 65536 : stack_size);
     int r = pthread_create(&t->t, &a, thread_main, t);
     pthread_attr_destroy(&a);
