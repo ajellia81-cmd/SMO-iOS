@@ -362,6 +362,70 @@ static void show_missing(const char *missing) {
     [top_controller() presentViewController:ac animated:YES completion:nil];
 }
 
+
+/* ---------------------------------------------------------------- the first-start preparation's progress bar
+ * On the first start (and after a translation change) the renderer holds the game until it has made the stages of the game's
+ * 26,185 programs (nvn_vk_m4.c, first_prep): minutes, behind a black screen. Android's GameActivity covers it with a bar it
+ * polls; this is that bar on iOS, a UIKit view over SDL's, polled from the main loop. Polling also lets the preparation notice
+ * its end and write its marker, so later starts skip it. "Skip" lets the game go on (the rest is made during play). */
+int nvn_vk_first_prep(long long *done, long long *total);        /* nvn_vk_m4.c */
+void nvn_vk_first_prep_skip(void);
+static UIView *g_prep_view;
+static UIProgressView *g_prep_bar;
+static UILabel *g_prep_label;
+static uint64_t g_prep_t0;
+@interface SMOPrepTarget : NSObject
+@end
+@implementation SMOPrepTarget
+- (void)skip:(id)sender { (void)sender; nvn_vk_first_prep_skip(); }
+@end
+static SMOPrepTarget *g_prep_target;
+static void prep_overlay_show(void) {
+    UIWindow *w = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
+    UIView *root = w.rootViewController.view ?: w;
+    if (!root) return;
+    g_prep_view = [[UIView alloc] initWithFrame:root.bounds];
+    g_prep_view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    g_prep_view.backgroundColor = UIColor.blackColor;
+    CGFloat W = root.bounds.size.width, H = root.bounds.size.height, bw = W * 0.5;
+    g_prep_label = [[UILabel alloc] initWithFrame:CGRectMake(W * 0.1, H * 0.5 - 70, W * 0.8, 50)];
+    g_prep_label.textColor = UIColor.whiteColor;
+    g_prep_label.textAlignment = NSTextAlignmentCenter;
+    g_prep_label.numberOfLines = 2;
+    g_prep_label.font = [UIFont systemFontOfSize:15];
+    g_prep_label.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    g_prep_bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    g_prep_bar.frame = CGRectMake((W - bw) / 2, H * 0.5, bw, 8);
+    g_prep_bar.autoresizingMask = g_prep_label.autoresizingMask;
+    g_prep_target = [SMOPrepTarget new];
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:@"건너뛰기 (나머지는 플레이 중에 준비)" forState:UIControlStateNormal];
+    b.frame = CGRectMake((W - 320) / 2, H * 0.5 + 40, 320, 40);
+    b.autoresizingMask = g_prep_label.autoresizingMask;
+    [b addTarget:g_prep_target action:@selector(skip:) forControlEvents:UIControlEventTouchUpInside];
+    [g_prep_view addSubview:g_prep_label];
+    [g_prep_view addSubview:g_prep_bar];
+    [g_prep_view addSubview:b];
+    [root addSubview:g_prep_view];
+    g_prep_t0 = plat_ms64();
+    printf("ios: first-start preparation: the progress bar is shown\n");
+    fflush(stdout);
+}
+static void prep_overlay_poll(void) {                 /* main thread, every 250 ms while the game runs */
+    if (!g_game_started) return;      /* polled for the whole run: a start can become a preparation later (set_over_budget) */
+    long long d = 0, t = 0;
+    int on = nvn_vk_first_prep(&d, &t);
+    if (!on) {
+        if (g_prep_view) { [g_prep_view removeFromSuperview]; g_prep_view = nil; printf("ios: first-start preparation over: the progress bar is gone\n"); fflush(stdout); }
+        return;
+    }
+    if (!g_prep_view) prep_overlay_show();
+    float f = t > 0 ? (float)d / (float)t : 0.0f;
+    g_prep_bar.progress = f;
+    unsigned sec = (unsigned)((plat_ms64() - g_prep_t0) / 1000);
+    g_prep_label.text = [NSString stringWithFormat:@"첫 실행 셰이더 준비 중… %d%%  (%u분 %02u초)\n처음 한 번만 합니다. 몇 분 걸릴 수 있어요.", (int)(f * 100.0f), sec / 60, sec % 60];
+}
+
 /* ---------------------------------------------------------------- main */
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
@@ -417,7 +481,7 @@ int main(int argc, char *argv[]) {
     if (have) start_game();
     else { printf("smo: the game's files are not in %s:\n%s", g_docs, missing); show_missing(missing); }
 
-    uint64_t last_battery = plat_ms64(), last_check = plat_ms64();
+    uint64_t last_battery = plat_ms64(), last_check = plat_ms64(), last_prep = 0;
     while (!g_quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -444,6 +508,7 @@ int main(int argc, char *argv[]) {
         ios_pad_poll_main();
         uint64_t now = plat_ms64();
         if (now - last_battery >= 2000) { last_battery = now; battery_poll(); }
+        if (now - last_prep >= 250) { last_prep = now; prep_overlay_poll(); }
         if (!g_game_started && g_active && now - last_check >= 1000) {      /* the files were put in meanwhile */
             last_check = now;
             if (game_files(missing, sizeof missing)) { printf("smo: the game's files are there now\n"); start_game(); }
