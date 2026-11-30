@@ -435,11 +435,34 @@ def step_app(host_objs):
     log('Done: %s (%.0f MB). It holds code made from your own game: keep it to yourself (a private repository).' % (ipa, os.path.getsize(ipa) / 2 ** 20))
 
 
+# names the lifted game and the generated tables define (build/ios/lift, build/ios/gen): the link check leaves them out
+GENERATED = re.compile(r'^_(?:__real_|__wrap_)?(?:f_[0-9a-f]+|imp_\w+|h_\w+|call_indirect|fn_table\w*|dyn_syms\w*|sdk_\w+|g_import_addr|'
+                       r'guest_\w+_gen|lifted_\w+)$')
+
+
+def step_linkcheck(host_objs):
+    """--check: the runtime linked without the game: every symbol it lacks must be one the lifted game or the generated
+    tables define. Anything else (a host function iOS does not provide) is an error."""
+    exe = os.path.join(BUILD, 'linkcheck')
+    libs = [os.path.join(DEPS, 'sdl3', 'libSDL3.a'), os.path.join(DEPS, 'moltenvk', 'libMoltenVK.a'), os.path.join(DEPS, 'shaderc', 'libshaderc_combined.a')]
+    cmd = [out(['xcrun', '--sdk', 'iphoneos', '-f', 'clang++'])] + target_flags() + ['-o', exe] + host_objs + libs + \
+        sum([['-framework', fw] for fw in FRAMEWORKS], []) + ['-lc++', '-Wl,-dead_strip']
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    missing = sorted(set(re.findall(r'^\s*"(_[^"]+)", referenced from:', r.stderr, re.M)))
+    host = [m for m in missing if not GENERATED.match(m)]
+    log('linkcheck: %d symbols the game and its tables will bring, %d missing on the host' % (len(missing) - len(host), len(host)))
+    for m in host:
+        log('  MISSING ' + m)
+    if host or (r.returncode and not missing):
+        log(r.stderr[-6000:])
+        sys.exit('build_ios: the iOS host lacks %d symbols' % len(host))
+
+
 def main():
     args = sys.argv[1:]
     check = '--check' in args
     jobs = int(args[args.index('-j') + 1]) if '-j' in args else max(1, os.cpu_count() or 4)
-    steps = args[args.index('--steps') + 1].split(',') if '--steps' in args else (['deps', 'runtime'] if check else ['deps', 'lift', 'compile', 'runtime', 'app'])
+    steps = args[args.index('--steps') + 1].split(',') if '--steps' in args else (['deps', 'runtime', 'linkcheck'] if check else ['deps', 'lift', 'compile', 'runtime', 'app'])
     os.makedirs(BUILD, exist_ok=True)
     host = None
     for s in steps:
@@ -452,6 +475,8 @@ def main():
             step_compile(jobs)
         elif s == 'runtime':
             host = step_runtime(jobs, check)
+        elif s == 'linkcheck':
+            step_linkcheck(host if host is not None else step_runtime(jobs, check))
         elif s == 'app':
             step_app(host if host is not None else step_runtime(jobs))
         else:
