@@ -1,4 +1,21 @@
-the one official source of this port, anywhere else is NOT done by me
+# SMO iOS Port
+
+*Super Mario Odyssey* 1.0.0 on iPhone and iPad (made for an iPhone 18 Pro Max), natively: an iOS port of
+[Deez-coder/SMO-android-port](https://github.com/Deez-coder/SMO-android-port) (GPL-3.0-or-later, commit e0745dc), which
+is built on [smo-recomp](https://github.com/Coz-0/smo-recomp). The game's code is lifted and compiled on the build
+machine from **your own dump**, the renderer runs on Metal through MoltenVK, and the app is an unsigned `.ipa` for
+LiveContainer.
+
+**How to build, install and play: [docs/IOS.md](docs/IOS.md)** (Korean). Experimental: not yet checked on a device.
+
+No game code, no game assets, no keys and no firmware are in this repository. The app you build holds code made from
+your own game: keep it in a private repository, never in a public release.
+
+Made with AI (Claude Code by Anthropic), as the Android port it comes from. This is not the Android port's author's
+project; the Android port's README follows unchanged for reference.
+
+---
+
 # SMO Android Port
 
 *Super Mario Odyssey* (version 1.0.0) running natively on Android, built on the static recompilation from
