@@ -41,7 +41,8 @@ def apply(lift_dir, extra_files=()):
     done = 0
     for n in want:
         word = re.compile(r'(?<![\w])%s\b' % n)
-        definition = re.compile(r'^void %s\(Ctx \*c(?:, uint64_t rp)?\) \{$' % n, re.M)
+        # recomp.py writes `void f_X(Ctx *restrict c) {` (and one-line forwarders `void f_X(Ctx *c) { ... }`)
+        definition = re.compile(r'^(?:static )?void %s\(Ctx \*(?:restrict )?c(?:, uint64_t rp)?\) \{' % n, re.M)
         owners = [f for f in files if f.endswith('.c') and definition.search(text[f])]
         if len(owners) != 1:
             sys.exit('wraps: %s is defined in %d lifted files (one expected): was it lifted? (%s)' % (n, len(owners), ', '.join(map(os.path.basename, owners))))
