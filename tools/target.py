@@ -29,6 +29,9 @@ _BASES = {'console': (0x7100000000, 0x7300000000, 0x7400000000, 0x7500000000),
           # virtual addressing entitlement raises it, so the four ranges sit at 32..48 GB, above what dyld, the
           # shared cache and the first heaps take (0x1_0000_0000 .. 0x3_0000_0000)
           'ios': (0x800000000, 0x900000000, 0xa00000000, 0xb00000000)}
+if os.environ.get('SMO_IOS_BASE'):          # iOS port: another place for the four ranges (0x1_0000_0000 apart), e.g. 0x300000000
+    _b = int(os.environ['SMO_IOS_BASE'], 0)
+    _BASES['ios'] = (_b, _b + 0x100000000, _b + 0x200000000, _b + 0x300000000)
 if LAYOUT not in _BASES:
     raise SystemExit('SMO_LAYOUT=%s: not a layout (%s)' % (LAYOUT, ', '.join(_BASES)))
 GUEST_BASE, IMPORT_BASE, HOSTFN_BASE, SDK_BASE = _BASES[LAYOUT]

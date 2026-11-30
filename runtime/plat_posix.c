@@ -110,6 +110,31 @@ static size_t vmreg_take(uintptr_t base) {
 }
 
 void *plat_vm_alloc(void *addr, size_t size, int prot) {
+#ifdef __APPLE__
+    /* iOS port: memory at a given address (the guest image, the import area, the SDK image). Darwin's mmap takes the
+     * address only as a hint, and since iOS 16 the kernel places hinted memory inside the task's default range, far
+     * from it: the first device run ended with "cannot map guest image at 0x800000000". vm_allocate with
+     * VM_FLAGS_FIXED takes exactly that address or fails (KERN_NO_SPACE: something is there; KERN_INVALID_ADDRESS:
+     * beyond the task's address space), which is MAP_FIXED_NOREPLACE. */
+    if (addr) {
+        vm_address_t a = (vm_address_t)addr;
+        kern_return_t kr = vm_allocate(mach_task_self(), &a, (vm_size_t)size, VM_FLAGS_FIXED);
+        if (kr != KERN_SUCCESS || a != (vm_address_t)addr) {
+            task_vm_info_data_t vi;
+            mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+            memset(&vi, 0, sizeof vi);
+            task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n);
+            printf("plat: no memory at 0x%llx (%zu MB): %s (%d); this task's addresses: 0x%llx .. 0x%llx\n", (unsigned long long)(uintptr_t)addr,
+                   size >> 20, kr == KERN_NO_SPACE ? "something is mapped there" : kr == KERN_INVALID_ADDRESS ? "beyond the address space" : "refused",
+                   (int)kr, (unsigned long long)vi.min_address, (unsigned long long)vi.max_address);
+            fflush(stdout);
+            return NULL;
+        }
+        if ((prot & (PLAT_PROT_R | PLAT_PROT_W | PLAT_PROT_X)) != (PLAT_PROT_R | PLAT_PROT_W)) mprotect(addr, size, to_prot(prot));
+        vmreg_put((uintptr_t)addr, size);
+        return addr;
+    }
+#endif
     int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (addr ? MAP_FIXED_NOREPLACE : 0);
     void *p = mmap(addr, size, to_prot(prot), flags, -1, 0);
     if (p == MAP_FAILED) return NULL;

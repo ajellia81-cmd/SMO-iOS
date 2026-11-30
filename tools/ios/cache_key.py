@@ -12,7 +12,7 @@ import build_ios as B  # noqa: E402
 h = hashlib.sha256(B.dump_key().encode())
 with open(os.path.join(B.REPO, 'tools', 'lifter', 'build_main.py'), 'rb') as f:
     h.update(f.read())
-h.update((B.IOS_MIN + os.environ.get('RECOMP_OPT', '-O2')).encode())
+h.update((B.IOS_MIN + os.environ.get('RECOMP_OPT', '-O2') + os.environ.get('SMO_IOS_BASE', '')).encode())
 for n in ('runtime.h', 'neon.h', 'fpexact.h'):
     with open(os.path.join(B.REPO, 'runtime', n), 'rb') as f:
         h.update(f.read())

@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include "plat.h"
 #include "../android/android_host.h"
+#include "image.h"                 /* SMO_LAYOUT_GUEST_BASE: where the game is placed (generated) */
 #include "ios_host.h"
 
 static SDL_Window *g_win;
@@ -380,6 +381,13 @@ int main(int argc, char *argv[]) {
     }
     printf("smo: iOS host, data folder %s\n", g_docs);
     {   long t, a; android_meminfo(&t, &a); printf("ios: the phone has %ld MB of RAM, this app may use %ld MB now\n", t >> 10, a >> 10); }
+    {   /* the address space this task has (the guest image needs its fixed addresses inside it: tools/target.py's ios layout) */
+        task_vm_info_data_t vi;
+        mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+        memset(&vi, 0, sizeof vi);
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n);
+        printf("ios: addresses 0x%llx .. 0x%llx (the game is placed at 0x%llx)\n", (unsigned long long)vi.min_address, (unsigned long long)vi.max_address, (unsigned long long)SMO_LAYOUT_GUEST_BASE);
+    }
     set_language();
     read_env_txt();
 

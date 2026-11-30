@@ -189,6 +189,7 @@ def dump_key():
         with open(p, 'rb') as f:
             for b in iter(lambda: f.read(1 << 20), b''):
                 h.update(b)
+    h.update(('%x' % T.GUEST_BASE).encode())          # the layout (SMO_IOS_BASE)
     for p in sorted(glob.glob(os.path.join(REPO, 'tools', 'lifter', '*.py')) + glob.glob(os.path.join(REPO, 'tools', 'extract', 'functions.py'))
                     + [os.path.join(REPO, 'tools', 'target.py'), os.path.join(HERE, 'wraps.py')]):
         with open(p, 'rb') as f:

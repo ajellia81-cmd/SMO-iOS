@@ -16,6 +16,10 @@ on:
         type: choice
         options: [check, ipa]
         default: check
+      ios_base:
+        description: "where the game's code sits in the app's address space (empty = the default, 0x800000000)"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths: ["runtime/**", "tools/ios/**", "tools/lifter/**", "tools/target.py", "packaging/ios/**", ".github/workflows/ios.yml"]
@@ -33,6 +37,7 @@ jobs:
     timeout-minutes: 340
     env:
       MODE: ${{ github.event.inputs.mode || 'check' }}
+      SMO_IOS_BASE: ${{ github.event.inputs.ios_base || '' }}
       PRIVATE_REPO: ${{ github.repository }}-private
     steps:
       - uses: actions/checkout@v4
