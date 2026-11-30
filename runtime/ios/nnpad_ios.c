@@ -3,8 +3,10 @@
  *
  * iOS port (2026-11-30) of runtime/android/nnpad_android.c. Kept from it as they are: the players (player 1 = the touch
  * controls together with the first controller; touch_player = 2 makes the touch controls player 2 beside a controller),
- * the touch controls (layout, floating sticks, SHAKE, the on/off ring, pos_ lines of controls.ini, hidden while a
- * controller is used), the motion mapping and controls.ini's keys. Changed for iOS:
+ * the touch controls (layout, floating sticks, SHAKE, pos_ lines of controls.ini), the motion mapping and controls.ini's
+ * keys. Changed for iOS:
+ *   - touch = auto as in the player's other iOS ports: the controls are shown and used only while no controller is
+ *     connected (no on/off ring on the screen; Recomp menu > Touch controls: Auto / Always / Off);
  *   - the controls sit inside the screen's safe area (the Dynamic Island and the home indicator): touch coordinates come
  *     in as parts of the window and are worked with as parts of the safe area; the shapes go out the other way;
  *   - controllers are SDL3 gamepads, read on the main thread (ios_pad_poll_main) into a snapshot the game reads;
@@ -72,10 +74,6 @@ static int stick_side(float x) {
     return g_stick[0][0] <= g_stick[1][0] ? (x < mid + 0.10f ? 1 : 2) : (x > mid - 0.10f ? 1 : 2);
 }
 typedef struct { uint64_t id; int kind, button; float x0, y0, x, y, px, py; } Finger;
-#define TOGGLE_X 0.500f
-#define TOGGLE_Y 0.060f
-#define TOGGLE_R 0.032f
-static void save_touch_mode(void);
 static Finger g_fingers[10];
 static float g_win_aspect = 2868.0f / 1320.0f;       /* width / height of the window (the renderer tells it) */
 static float g_cam[2];
@@ -92,16 +90,19 @@ static float dist_h(float ax, float ay, float bx, float by) {
     float dx = (ax - bx) * safe_aspect(), dy = ay - by;
     return sqrtf(dx * dx + dy * dy);
 }
-static int touch_visible(int64_t now) {
-    (void)now;
+/* As the player's other iOS ports (doaxbv-macos-ios touch_overlay.m): touch = auto shows and uses the touch controls only
+ * while no controller is connected, always = also beside one, off = never. No switch on the screen: the setting is in the
+ * Recomp menu (Controls) and controls.ini. Called with g_lock held. */
+static int any_pad(void) { for (int i = 0; i < MAXPAD; i++) if (g_pad[i].used) return 1; return 0; }
+static int touch_active(void) {
     static int env = -2;
     if (env == -2) env = getenv("SMO_TOUCH_SHOW") ? atoi(getenv("SMO_TOUCH_SHOW")) != 0 : -1;
     if (env >= 0) return env;
     if (g_cfg.touch_mode == 2) return 0;
-    if (touch_player() == 1) return 1;
     if (g_cfg.touch_mode == 1) return 1;
-    return g_last_touch_ms >= g_last_pad_ms;
+    return !any_pad();
 }
+static int touch_visible(int64_t now) { (void)now; return touch_active(); }
 static int hit_button(float x, float y) {
     int best = -1;
     float bd = 1e9f;
@@ -127,11 +128,7 @@ void ios_touch(uint64_t finger, float wx, float wy, int down) {
         if (!f) { pthread_mutex_unlock(&g_lock); return; }
         int b = hit_button(x, y);
         f->id = finger; f->x0 = f->x = f->px = x; f->y0 = f->y = f->py = y;
-        if (dist_h(x, y, TOGGLE_X, TOGGLE_Y) < TOGGLE_R * g_cfg.scale * 1.6f) {
-            f->kind = 4;
-            g_cfg.touch_mode = g_cfg.touch_mode == 2 ? 0 : 2;
-            save_touch_mode();
-        } else if (g_cfg.touch_mode == 2) f->kind = 5;
+        if (!touch_active()) f->kind = 5;                /* hidden: the touch is not the game's */
         else if (b >= 0) { f->kind = 3; f->button = b; open_menu = g_btn[b].bit == B_EXIT; }
         else f->kind = stick_side(x);
     } else {
@@ -181,10 +178,6 @@ int android_touch_shapes(TouchShape *out, int max, float *opacity) {
     safe_rect(sr);
     asp = safe_aspect();
     pthread_mutex_lock(&g_lock);
-    if (n < max) {
-        out[n].x = TOGGLE_X; out[n].y = TOGGLE_Y; out[n].r = TOGGLE_R * g_cfg.scale; out[n].round = 2;
-        out[n].pressed = g_cfg.touch_mode != 2; snprintf(out[n].label, sizeof out[n].label, "T"); n++;
-    }
     if (touch_visible(now)) {
         uint64_t held = 0;
         for (int i = 0; i < 10; i++) if (g_fingers[i].kind == 3) held |= 1ull << g_fingers[i].button;
@@ -373,7 +366,7 @@ static const char k_default_ini[] =
 "; layout: positional = the face button in the console's A position (right) acts as A (B bottom, X top, Y left);\n"
 ";         labels = the printed letter decides.\n"
 "layout = positional\n"
-"; touch: auto = shown until a controller is used, back at the next touch; on; off\n"
+"; touch: auto = shown while no controller is connected; on = always (beside a controller too); off\n"
 "touch = auto\n"
 "touch_opacity = 0.45\n"
 "touch_scale = 1.0\n"
@@ -442,26 +435,6 @@ static void load_config(int force) {
            g_cfg.opacity, g_cfg.scale, g_cfg.deadzone, g_cfg.camera_stick ? "stick" : "drag", g_cfg.camera, g_cfg.motion ? "on" : "off",
            g_cfg.rumble ? "on" : "off", g_cfg.touch_p2 ? 2 : 1);
 }
-static void save_touch_mode(void) {                 /* g_lock held */
-    char path[PLAT_MAX_PATH], line[256];
-    static char text[16384];
-    size_t n = 0;
-    snprintf(path, sizeof path, "%s/config/controls.ini", plat_data_root());
-    FILE *f = fopen(path, "r");
-    int done = 0;
-    while (f && fgets(line, sizeof line, f)) {
-        char key[64], val[64];
-        if (line[0] != ';' && sscanf(line, " %63[^= ] = %63s", key, val) == 2 && !strcmp(key, "touch")) { snprintf(line, sizeof line, "touch = %s\n", g_cfg.touch_mode == 2 ? "off" : g_cfg.touch_mode == 1 ? "on" : "auto"); done = 1; }
-        size_t l = strlen(line);
-        if (n + l < sizeof text) { memcpy(text + n, line, l); n += l; }
-    }
-    if (f) fclose(f);
-    if (!done) n += (size_t)snprintf(text + n, sizeof text - n, "touch = %s\n", g_cfg.touch_mode == 2 ? "off" : "auto");
-    f = fopen(path, "w");
-    if (f) { fwrite(text, 1, n, f); fclose(f); }
-    plat_file_stamp(path, NULL, &g_ini_stamp);
-    printf("nnpad: touch controls %s (the ring at the top)\n", g_cfg.touch_mode == 2 ? "off" : "on");
-}
 
 /* ---------------------------------------------------------------- nnpad.h */
 int nnpad_init(void) { load_config(1); return 1; }
@@ -474,7 +447,7 @@ void nnpad_poll(int force) {
 }
 int nnpad_present(int player) {
     pthread_mutex_lock(&g_lock);
-    int any = player == touch_player();
+    int any = player == touch_player() && touch_active();
     for (int i = 0; i < MAXPAD; i++) any |= g_pad[i].used && g_pad[i].player == player;
     pthread_mutex_unlock(&g_lock);
     return any;
@@ -483,9 +456,9 @@ int nnpad_get(int player, NnPadState *out) {
     int64_t now = (int64_t)plat_ms64();
     memset(out, 0, sizeof *out);
     pthread_mutex_lock(&g_lock);
-    int tp = touch_player(), any = player == tp;
+    int tp = touch_player(), any = player == tp && touch_active();
     for (int i = 0; i < MAXPAD; i++) if (g_pad[i].used && g_pad[i].player == player) { pad_state(&g_pad[i], out); any = 1; }
-    if (player == tp && !ios_menu_open()) {
+    if (player == tp && touch_active() && !ios_menu_open()) {
         touch_state(out, now);
         motion_state(out, now);
     }

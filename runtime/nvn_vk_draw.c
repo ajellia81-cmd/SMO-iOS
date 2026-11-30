@@ -5650,7 +5650,7 @@ static struct { VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptor
 #define OV_SHAPES 24
 #define OV_BYTES 4096
 typedef struct { float sh[OV_SHAPES][4], col[OV_SHAPES][4], info[4], info2[4], glyph[OV_SHAPES], gs[43][4]; int32_t gr[9][4];
-                 uint32_t font[24][4]; int32_t tline[12][4], tcnt[12]; float tcol[12][4], tinfo[4], gft[48], ginfo[4]; } OvBlock;      /* 0.5.3: 48 glyphs, 12 lines */      /* 0.2.3: the performance overlay (ov_text) */      /* info2.x: sharpening 0..1; glyph: 0 a plain disc, else the icon (the shader's glyph()) */
+                 uint32_t font[24][4]; int32_t tline[12][4], tcnt[12]; float tcol[12][4], tinfo[4], gft[48], ginfo[4], tpos[4]; } OvBlock;      /* 0.5.3: 48 glyphs, 12 lines */      /* 0.2.3: the performance overlay (ov_text) */      /* info2.x: sharpening 0..1; glyph: 0 a plain disc, else the icon (the shader's glyph()) */
 _Static_assert(sizeof(OvBlock) <= OV_BYTES, "the overlay block outgrew its slice");
 /* the letters' strokes (x0 y0 x1 y1, in a button of radius 1, y down) and each letter's first stroke and count (A B X Y
  * house L R Z ~), read by the overlay shader from its uniform block: as constant arrays indexed by a variable the
@@ -5675,7 +5675,7 @@ static const int32_t k_ov_gr[9][4] = {{0, 3}, {3, 10}, {13, 2}, {15, 3}, {18, 5}
             "#version 460\n" \
             "layout(push_constant) uniform PC { vec4 rect; vec4 crop; vec2 ext; int rot; } pc;\n"   /* rect: the picture in the window (0..1), crop: its part of the texture (uv) */ \
             "layout(set = 0, binding = 0) uniform sampler2D src;\n" \
-            "layout(std140, set = 0, binding = 1) uniform OV { vec4 sh[24]; vec4 col[24]; vec4 info; vec4 info2; vec4 glyph[6]; vec4 gs[43]; ivec4 gr[9]; uvec4 font[24]; ivec4 tline[12]; ivec4 tcnt[3]; vec4 tcol[12]; vec4 tinfo; vec4 gft[12]; vec4 ginfo; } ov;\n"   /* the overlay: touch controls, the performance overlay */ \
+            "layout(std140, set = 0, binding = 1) uniform OV { vec4 sh[24]; vec4 col[24]; vec4 info; vec4 info2; vec4 glyph[6]; vec4 gs[43]; ivec4 gr[9]; uvec4 font[24]; ivec4 tline[12]; ivec4 tcnt[3]; vec4 tcol[12]; vec4 tinfo; vec4 gft[12]; vec4 ginfo; vec4 tpos; } ov;\n"   /* the overlay: touch controls, the performance overlay */ \
             "layout(location = 0) out vec4 o;\n"
 #define PP_SHAPES \
             "float sg(vec2 p, vec4 s) { vec2 pa = p - s.xy, ba = s.zw - s.xy; return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)); }\n" \
@@ -5915,7 +5915,7 @@ static VkPipeline pp_pipeline(VkFormat fmt, VkPipeline *po) {
             "  int nl = int(ov.tinfo.x + 0.5);\n"
             "  if (nl <= 0) return c;\n"
             "  float px = ov.tinfo.y;\n"
-            "  vec2 q = vec2(l.x * ov.info.z, l.y) - vec2(0.018, 0.018);\n"
+            "  vec2 q = vec2(l.x * ov.info.z, l.y) - vec2(0.018, 0.018) - ov.tpos.xy;\n"   /* tpos: the safe area's top left (iOS: the Dynamic Island), in window heights */
             "  float pad = 2.0 * px;\n"
             "  if (q.x < -pad || q.y < -pad || q.x > ov.tinfo.z + pad || q.y > ov.tinfo.w + pad) return c;\n"
             "  c = mix(c, vec3(0.0), 0.55);\n"
@@ -6454,6 +6454,12 @@ static int present_pass(uint32_t index, VTex *vt, const int *s4) {
         ov_text_fill(&ob, fps_on);      /* the performance overlay (ovtext) */
         ptext = ob.tinfo[0] > 0.5f;
         ob.info[2] = (float)(V.rot & 1 ? BHo : BWo) / (float)(V.rot & 1 ? BWo : BHo); ob.info[3] = op;
+#ifdef SMO_IOS
+        {   /* iOS port: the overlay starts inside the safe area (in landscape the Dynamic Island takes the left 6.5% of the window) */
+            float ios_safe_inset(int side);
+            ob.tpos[0] = ios_safe_inset(0) * ob.info[2]; ob.tpos[1] = ios_safe_inset(1); ob.tpos[2] = ob.tpos[3] = 0.0f;
+        }
+#endif
         memcpy(ob.gs, k_ov_gs, sizeof ob.gs); memcpy(ob.gr, k_ov_gr, sizeof ob.gr);
         memcpy((uint8_t *)g_pp.ubo_mem.map + (size_t)slot * OV_BYTES, &ob, sizeof ob);
     }

@@ -1939,6 +1939,15 @@ void nvn_vk_first_prep_skip(void) {
     printf("nvn_vk: first-start preparation skipped by the player after %.0f s, at program %d; the next start goes on from there\n", (double)(tk() - g_fp_t0) / (double)plat_qpf(), (int)g_fp_serial);
     fflush(stdout);
 }
+/* iOS port: 30 s instead of 5. With the stages on disk an iPhone still spends 5 to 10 s at the start reading them back and
+ * having MoltenVK take them in (logs of 2026-11-30: "held 5.0 s at program 15947/16881" on every start after a finished
+ * preparation), so the bar came back at each start, covered the title screen and showed 50% at once. A cache that really
+ * lacks the stages holds far longer than 30 s (the first start: 85 s). */
+#ifdef SMO_IOS
+#define FP_AFTER_ALL_S 30
+#else
+#define FP_AFTER_ALL_S 5
+#endif
 static int set_over_budget(void) {
 #if defined(__ANDROID__) || defined(SMO_IOS)
     /* 0.5.1, THE BAR AGAIN WHEN THE CACHE LACKS THE STAGES (GitHub issue 42, an Infinix X6720B, Mali-G57 MC2): the marker of a
@@ -1947,7 +1956,7 @@ static int set_over_budget(void) {
      * screen with the touch buttons for a minute and gave up. When the game has been held 5 s before it has handed over its
      * programs, the start becomes a first-start preparation after all: the progress bar (GameActivity polls for it), no time
      * limit, and the marker written again when it is done. */
-    if (g_fp_state == 0 && !getenv("SMO_VK_HOLD_BUDGET_S") && g_fp_serial < FIRST_PREP_PROGRAMS && g_set_held_tk > 5 * plat_qpf()) {
+    if (g_fp_state == 0 && !getenv("SMO_VK_HOLD_BUDGET_S") && g_fp_serial < FIRST_PREP_PROGRAMS && g_set_held_tk > FP_AFTER_ALL_S * plat_qpf()) {
         g_fp_state = 1; g_fp_t0 = tk();
         printf("nvn_vk: first-start preparation after all: the game was held %.1f s for shaders at program %d although %s is there (the cache lacks this translation's stages); the progress bar is shown\n",
                (double)g_set_held_tk / (double)plat_qpf(), (int)g_fp_serial, vkc_file(first_prep_marker()));
