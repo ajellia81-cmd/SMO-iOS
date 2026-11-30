@@ -299,7 +299,11 @@ def runtime_sources(rt, check):
 
 def runtime_flags(rt, gen):
     d = DEPS
+    # -D_FORTIFY_SOURCE=0: the iOS SDK turns Darwin's checked string functions on, which end the app when a size passed
+    # is larger than the buffer it is for, even if what is written fits (snprintf(buf260, PLAT_MAX_PATH, ...): the
+    # fourth device run). The runtime was written and tested without that check (Windows, Android).
     return target_flags() + ['-O2', '-g0', '-w', '-fno-strict-aliasing', '-D_GNU_SOURCE', '-DSMO_IOS=1', '-ffunction-sections',
+                             '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0',
                              '-I', rt, '-I', os.path.join(rt, 'ios', 'compat'), '-I', os.path.join(rt, 'ios'), '-I', os.path.join(rt, 'android'),
                              '-I', gen, '-I', T.build('lift', 'main'), '-I', os.path.join(rt, 'third_party', 'khronos'),
                              '-I', os.path.join(d, 'src', 'Vulkan-Headers', 'include'), '-I', os.path.join(d, 'src', 'SDL', 'include'),
