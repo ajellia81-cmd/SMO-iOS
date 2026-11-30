@@ -477,7 +477,16 @@ static VStage *stage_ensure(const SSrc *src, uint64_t hb, const uint32_t *key, u
  * default: the picture is wrong for the frames in which something is left out. */
 static int skip_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SMO_VK_NOHOLD"); on = e ? atoi(e) != 0 : gfx_options()->shader_skip; } return on; }
 static int fight_recent(void);
+#ifdef SMO_IOS
+/* iOS port: MoltenVK turns a pipeline into Metal code and has Metal compile it when it is created, on the thread that creates
+ * it: a new pipeline at a draw held the render thread from tens of milliseconds up to 20 s for a scene's batch (an iPhone's
+ * first stage: MVKMetalCompiler::compile on the render thread). So skip is active in every scene there, not only near a
+ * fight; a loading screen still waits (nothing moves on it, and what it waits for is ready afterwards). */
+double nvn_front_loading_screen_s(void);
+static int skip_active(void) { return skip_on() && (fight_recent() || nvn_front_loading_screen_s() <= 0); }
+#else
 static int skip_active(void) { return skip_on() && fight_recent(); }
+#endif
 static int64_t g_skip_n, g_skip_frames, g_skip_fr_n, g_skip_stage, g_skip_pipe;
 static int g_skip_flag;                            /* set by vstage_get when it returned NULL because the stage is being made */
 static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo);

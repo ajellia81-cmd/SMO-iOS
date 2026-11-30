@@ -308,7 +308,7 @@ static uint64_t gate_me(void);                       /* below: t_thread */
 static int gate_on(void) {
     if (g_gate_on < 0) {
         const char *e = getenv("SMO_IOS_CORE_GATE"), *ms = getenv("SMO_IOS_CORE_GATE_MS");
-        g_gate_on = !e || atoi(e) != 0;
+        g_gate_on = e && atoi(e) != 0;      /* off by default: the crash it was made for was the Korean font (nnmisc.c), and a holder of lower priority made the main thread wait 50 ms at a time */
         if (ms && atoi(ms) > 0) g_gate_ms = atoi(ms);
         printf("nn::os: console core gate %s (iOS: no processor affinity; one game thread of a console core runs at a time, the higher priority first; "
                "a thread waits at most %d ms for its gate, then runs beside the holder; SMO_IOS_CORE_GATE=0 is free scheduling, SMO_IOS_CORE_GATE_MS the wait)\n",
