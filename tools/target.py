@@ -25,10 +25,11 @@ DUMP = os.path.join(REPO, 'build', 'dump', DUMP_KIND)
 LAYOUT = os.environ.get('SMO_LAYOUT') or 'console'
 _BASES = {'console': (0x7100000000, 0x7300000000, 0x7400000000, 0x7500000000),
           'android': (0x4000000000, 0x4100000000, 0x4200000000, 0x4300000000),
-          # iOS port (2026-11-30): the Android layout's addresses. The first device runs (iPhone 18 Pro Max, inside
-          # LiveContainer) showed an address space of 0x1_00fc_4000 .. 0x80_0000_0000 (extended virtual addressing)
-          # and 0x8_0000_0000 already taken (iOS's own allocations); 256 GB up is far above them.
-          'ios': (0x4000000000, 0x4100000000, 0x4200000000, 0x4300000000)}
+          # iOS port (2026-11-30): what the first device runs (iPhone 18 Pro Max, inside LiveContainer) showed: an
+          # address space of 0x1_00f4_0000 .. 0x80_0000_0000 (extended virtual addressing), with 0x10_0000_0000 ..
+          # 0x70_0000_0000 one region iOS keeps for itself and no gap of 4 GB below it. The one free stretch is
+          # 0x70_0000_0000 .. 0x80_0000_0000 (64 GB): the four ranges sit inside it, clear of both of its ends.
+          'ios': (0x7800000000, 0x7900000000, 0x7a00000000, 0x7b00000000)}
 if os.environ.get('SMO_IOS_BASE'):          # iOS port: another place for the four ranges (0x1_0000_0000 apart), e.g. 0x300000000
     _b = int(os.environ['SMO_IOS_BASE'], 0)
     _BASES['ios'] = (_b, _b + 0x100000000, _b + 0x200000000, _b + 0x300000000)

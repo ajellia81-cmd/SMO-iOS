@@ -134,8 +134,9 @@ Documents/
 - 런타임의 iOS 분기는 `SMO_IOS`예요. 안드로이드판의 모바일용 동작(`__ANDROID__`)은 iOS에서도 쓰고, 안드로이드 전용 API만
   나눴어요. Linux 전용 호출(`/proc`, memfd, affinity, `clock_nanosleep` 등)은 `plat.h` / `plat_posix.c`에서 Darwin으로 바꿔요
   (공유 메모리는 Mach memory entry).
-- `tools/target.py`: `SMO_LAYOUT=ios` — 게스트 주소는 안드로이드판과 같은 0x40_0000_0000부터예요. 실기기(LiveContainer)의 주소 공간은
-  0x80_0000_0000까지였고, 0x8_0000_0000은 iOS가 이미 쓰고 있었어요. 빌드 입력 `ios_base`(SMO_IOS_BASE)로 옮길 수 있어요.
+- `tools/target.py`: `SMO_LAYOUT=ios` — 게스트 주소는 0x78_0000_0000부터예요. 실기기(아이폰 18 프로맥스, LiveContainer)의 주소 공간은
+  0x80_0000_0000까지인데, 0x10_0000_0000 ~ 0x70_0000_0000은 iOS가 통째로 잡아 두고 있어서 비어 있는 곳은 그 위 64GB뿐이었어요.
+  빌드 입력 `ios_base`(SMO_IOS_BASE)로 옮길 수 있어요.
 - `tools/ios/build_ios.py`: 빌드 전체. `wraps.py`: Apple 링커에 `--wrap`이 없어서 lift된 C에서 이름을 바꿔 같은 일을 해요.
   `patch_sdl_ios.py` + `sdl/mfi_rumble.m`: SDL3의 iOS 패치(DOAXBV iOS 포트에서 가져옴).
 - `packaging/ios/`: `Info.plist`, 권한(`increased-memory-limit`, `extended-virtual-addressing`), 아이콘.
