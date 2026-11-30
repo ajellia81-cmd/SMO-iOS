@@ -109,6 +109,9 @@ static size_t vmreg_take(uintptr_t base) {
     return size;
 }
 
+#ifdef __APPLE__
+static void vm_gaps_print(uintptr_t addr, size_t size, uintptr_t min, uintptr_t max);
+#endif
 void *plat_vm_alloc(void *addr, size_t size, int prot) {
 #ifdef __APPLE__
     /* iOS port: memory at a given address (the guest image, the import area, the SDK image). Darwin's mmap takes the
@@ -127,6 +130,7 @@ void *plat_vm_alloc(void *addr, size_t size, int prot) {
             printf("plat: no memory at 0x%llx (%zu MB): %s (%d); this task's addresses: 0x%llx .. 0x%llx\n", (unsigned long long)(uintptr_t)addr,
                    size >> 20, kr == KERN_NO_SPACE ? "something is mapped there" : kr == KERN_INVALID_ADDRESS ? "beyond the address space" : "refused",
                    (int)kr, (unsigned long long)vi.min_address, (unsigned long long)vi.max_address);
+            vm_gaps_print((uintptr_t)addr, size, (uintptr_t)vi.min_address, (uintptr_t)vi.max_address);
             fflush(stdout);
             return NULL;
         }
@@ -217,6 +221,25 @@ static void maps_read(void) {
     }
     fclose(f);
     g_maps_time = plat_now_ns();
+}
+#endif
+#ifdef __APPLE__
+/* iOS port: where there is room, when a fixed address is taken (tools/target.py's ios layout, or a build's
+ * SMO_IOS_BASE, can be put in a gap of 4 GB or more) */
+static void vm_gaps_print(uintptr_t addr, size_t size, uintptr_t min, uintptr_t max) {
+    maps_read();
+    uintptr_t prev = min;
+    int shown = 0;
+    for (int i = 0; i <= g_nmaps && shown < 12; i++) {
+        uintptr_t lo = i < g_nmaps ? g_maps[i].lo : max;
+        if (lo > prev && lo - prev >= ((uintptr_t)1 << 32)) {
+            printf("plat:   free 0x%llx .. 0x%llx (%llu GB)\n", (unsigned long long)prev, (unsigned long long)lo, (unsigned long long)((lo - prev) >> 30));
+            shown++;
+        }
+        if (i < g_nmaps && g_maps[i].lo < addr + size && g_maps[i].hi > addr)
+            printf("plat:   in the way: 0x%llx .. 0x%llx\n", (unsigned long long)g_maps[i].lo, (unsigned long long)g_maps[i].hi);
+        if (i < g_nmaps && g_maps[i].hi > prev) prev = g_maps[i].hi;
+    }
 }
 #endif
 static int maps_find(uintptr_t a) {

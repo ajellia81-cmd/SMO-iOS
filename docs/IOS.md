@@ -134,7 +134,8 @@ Documents/
 - 런타임의 iOS 분기는 `SMO_IOS`예요. 안드로이드판의 모바일용 동작(`__ANDROID__`)은 iOS에서도 쓰고, 안드로이드 전용 API만
   나눴어요. Linux 전용 호출(`/proc`, memfd, affinity, `clock_nanosleep` 등)은 `plat.h` / `plat_posix.c`에서 Darwin으로 바꿔요
   (공유 메모리는 Mach memory entry).
-- `tools/target.py`: `SMO_LAYOUT=ios` — 게스트 주소 범위를 0x8_0000_0000부터 둬요(iOS 앱의 63GB 주소 공간 안).
+- `tools/target.py`: `SMO_LAYOUT=ios` — 게스트 주소는 안드로이드판과 같은 0x40_0000_0000부터예요. 실기기(LiveContainer)의 주소 공간은
+  0x80_0000_0000까지였고, 0x8_0000_0000은 iOS가 이미 쓰고 있었어요. 빌드 입력 `ios_base`(SMO_IOS_BASE)로 옮길 수 있어요.
 - `tools/ios/build_ios.py`: 빌드 전체. `wraps.py`: Apple 링커에 `--wrap`이 없어서 lift된 C에서 이름을 바꿔 같은 일을 해요.
   `patch_sdl_ios.py` + `sdl/mfi_rumble.m`: SDL3의 iOS 패치(DOAXBV iOS 포트에서 가져옴).
 - `packaging/ios/`: `Info.plist`, 권한(`increased-memory-limit`, `extended-virtual-addressing`), 아이콘.
@@ -144,6 +145,5 @@ Documents/
 ## 아직 확인할 것
 
 - 실제 기기 확인 전이에요. iOS용 컴파일은 `check` 모드로 CI에서 확인해요.
-- 게스트 주소(0x8_0000_0000 ~ 0xC_0000_0000)와 메모리: LiveContainer의 메모리·주소 공간 권한으로 충분한지 기기에서
-  확인해야 해요. 로그의 `cannot map guest image`가 그 신호예요.
+- 게스트 주소와 메모리: 자리가 막히면 로그의 `plat: no memory at ...` 아래에 빈 구간(`free ...`)이 나와요.
 - 2868×1320 렌더링의 성능: 무거우면 Resolution을 낮추거나 Frame generation을 써요.
