@@ -345,10 +345,10 @@ void dump_guest_threads(FILE *out) {
             struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
             int64_t nowns = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
             uint64_t lr = g_threads[i].wlr, fp = g_threads[i].wfp;
-            fprintf(out, "      waiting on an nn::os object for %.1f s, called from main+0x%llx", (double)(nowns - w0) / 1e9, (unsigned long long)(lr >= 0x4000000000ull ? lr - 0x4000000000ull : lr));
+            fprintf(out, "      waiting on an nn::os object for %.1f s, called from main+0x%llx", (double)(nowns - w0) / 1e9, (unsigned long long)(lr >= GUEST_BASE ? lr - GUEST_BASE : lr));
             for (int k = 0; k < 8 && fp > 0x10000 && fp < 0x8000000000ull && !(fp & 7); k++) {
                 uint64_t ra = *(const uint64_t *)(uintptr_t)(fp + 8), up = *(const uint64_t *)(uintptr_t)fp;
-                fprintf(out, " < 0x%llx", (unsigned long long)(ra >= 0x4000000000ull ? ra - 0x4000000000ull : ra));
+                fprintf(out, " < 0x%llx", (unsigned long long)(ra >= GUEST_BASE ? ra - GUEST_BASE : ra));
                 if (up <= fp) break;
                 fp = up;
             }
@@ -696,7 +696,7 @@ static void wm_print(int64_t now) {                /* g_wm_lock held */
     for (int k = 0; k < n; k++) {
         WmEnt *e = &g_wm_t[order[k]];
         char a[64], b[64];
-        #define WM_MAIN(x) ((x) >= 0x4000000000ull && (x) < 0x4010000000ull ? (x) - 0x4000000000ull : (x))      /* main+offset (main_functions.tsv) */
+        #define WM_MAIN(x) ((x) >= GUEST_BASE && (x) < (GUEST_BASE + 0x10000000ull) ? (x) - GUEST_BASE : (x))      /* main+offset (main_functions.tsv) */
         printf("nn_waitmap: %s %-24s waits on %-24s %llx: %6.1f/s %7.1f ms/s, longest %6.1f ms, last signalled by %-24s wake-up %5.0f us, called from main+0x%llx < 0x%llx < 0x%llx\n",
                k < ncalc ? "LOGIC" : "     ", wm_name(e->waiter, a, sizeof a), kind[e->kind], (unsigned long long)e->obj, (double)e->n / sec, (double)e->ns / 1e6 / sec, (double)e->max_ns / 1e6,
                wm_name(e->by, b, sizeof b), e->lat_n ? (double)e->lat_ns / (double)e->lat_n / 1e3 : 0.0, (unsigned long long)WM_MAIN(e->lr), (unsigned long long)WM_MAIN(e->lr2), (unsigned long long)WM_MAIN(e->lr3));

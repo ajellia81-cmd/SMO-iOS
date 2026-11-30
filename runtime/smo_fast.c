@@ -151,7 +151,7 @@ void smo_fast_install(void) {
 #ifndef _WIN32
     const char *e = getenv("SMO_FAST");
     if (e && !atoi(e)) { printf("smo_fast: off (SMO_FAST=0): the game's sampler list sort runs as lifted\n"); return; }
-    if (SYM_SORT != 0x400072e61cULL || !SYM_KEYCMP) {    /* the wrapped symbol is this version's sort in the android layout */
+    if (SYM_SORT != GUEST_BASE + 0x72e61cULL || !SYM_KEYCMP) {    /* the wrapped symbol is this version's sort (main + 0x72e61c; iOS port: in any layout) */
         printf("smo_fast: off: the sort is not where the link wrapped it (%llx); the game's sort runs as lifted\n", (unsigned long long)SYM_SORT);
         return;
     }
