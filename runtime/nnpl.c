@@ -38,10 +38,19 @@ static void load_font(unsigned type) {
          * the device's own font stands in, so the game still starts. The game's text uses its own fonts (RomFS
          * LayoutData/FontData.szs); the shared font is a fallback for system text, and the Nintendo extension symbols
          * have no substitute: such glyphs are missing. The log says SUBSTITUTE. */
+#ifdef SMO_IOS
+        /* iOS port: the system's own fonts, where iOS keeps them (readable by apps; the first one found is used) */
+        static const char *const sub_latin[] = {"/System/Library/Fonts/Core/Helvetica.ttc", "/System/Library/Fonts/Core/HelveticaNeue.ttc",
+                                                "/System/Library/Fonts/CoreUI/SFUI.ttf", "/System/Library/Fonts/Core/Avenir.ttc"};
+        static const char *const sub_cjk[] = {"/System/Library/Fonts/Core/PingFang.ttc", "/System/Library/Fonts/CoreAddition/PingFang.ttc",
+                                              "/System/Library/Fonts/Core/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Core/Hiragino Sans GB.ttc"};
+#else
         static const char *const sub_latin[] = {"/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf"};
         static const char *const sub_cjk[] = {"/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/DroidSansFallback.ttf"};
+#endif
         int cjk = type >= 1 && type <= 4;
-        for (int i = 0; !f && i < (cjk ? 2 : 3); i++) {
+        int nsub = cjk ? (int)(sizeof sub_cjk / sizeof *sub_cjk) : (int)(sizeof sub_latin / sizeof *sub_latin);
+        for (int i = 0; !f && i < nsub; i++) {
             f = fopen(cjk ? sub_cjk[i] : sub_latin[i], "rb");
             if (f) { printf("nn::pl: shared font %u: SUBSTITUTE %s for the missing %s (not the console's font)\n", type, cjk ? sub_cjk[i] : sub_latin[i], path); snprintf(path, sizeof path, "%s", cjk ? sub_cjk[i] : sub_latin[i]); }
         }

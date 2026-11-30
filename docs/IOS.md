@@ -19,7 +19,8 @@ iOS 앱은 자기가 가져오지 않은 코드를 실행할 수 없어요. 그�
 - **슈퍼 마리오 오디세이 1.0.0 기본판**: NSP 또는 XCI 하나(타이틀 ID `0100000000010000`). 업데이트는 적용하지 않은 것.
 - 본인 스위치의 **`prod.keys`**
 - PC(Windows / macOS / Linux)와 Python 3.11 이상: 게임에서 파일을 한 번 뽑을 때만 써요.
-- 선택: 본인 스위치의 펌웨어(시스템 글꼴). 없으면 시스템 글꼴이 필요한 글자가 빠질 수 있어요.
+- 권장: 본인 스위치의 펌웨어(시스템 글꼴). 없으면 iOS의 글꼴로 대신하는데, 콘솔 전용 기호는 빠지고, iOS 글꼴을 못 찾으면 게임이
+  시작하지 못해요(로그의 `nn::pl: ... NOT FOUND`).
 
 ## 1. PC에서 게임 파일 뽑기 (한 번만)
 
@@ -28,7 +29,7 @@ git clone https://github.com/ajellia81-cmd/SMO-iOS && cd SMO-iOS
 python3 -m pip install pycryptodome lz4 zstandard capstone Pillow
 python3 scripts/setup.py --dump <NSP가 있는 폴더> --keys <prod.keys> --only extract   # build/dump
 python3 scripts/setup.py --dump <NSP가 있는 폴더> --keys <prod.keys> --only romfs     # build/romfs (약 5.1GB)
-# 선택: 시스템 글꼴
+# 권장: 시스템 글꼴
 python3 tools/extract/fw_fonts.py --fw <펌웨어 .nca 폴더> --keys <prod.keys>          # build/sysdata/fonts
 ```
 
@@ -66,7 +67,7 @@ Documents/
   dump/base/elf/sdk.elf
   dump/base/exefs/main.npdm
   romfs/                      (build/romfs 전체)
-  sysdata/fonts/              (선택: build/sysdata/fonts)
+  sysdata/fonts/              (권장: build/sysdata/fonts)
 ```
 
 3. 앱으로 돌아오면 1초 안에 파일을 확인하고 게임이 시작돼요. 첫 실행은 셰이더를 준비하느라 몇 분 걸려요.
