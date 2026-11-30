@@ -245,6 +245,19 @@ static void wd_dump(double stall_s, int64_t tries_since) {
             host_stack_of_thread(th[k].tid, hs, sizeof hs);
             wdp("  host call stack of the %s (%d), innermost first:\n%s", th[k].what, th[k].tid, hs);
         }
+#ifdef __APPLE__
+        {   /* iOS port: every guest thread's host stack (the hang may be in any of them) */
+            int guest_thread_info(int i, Ctx **c, const char **name, plat_thread **h);
+            Ctx *gc; const char *gn; plat_thread *gh;
+            for (int i = 0; guest_thread_info(i, &gc, &gn, &gh); i++) {
+                if (!gh) continue;
+                int t = (int)plat_thread_id(gh);
+                if (t == th[1].tid || t == th[2].tid) continue;
+                host_stack_of_thread(t, hs, sizeof hs);
+                wdp("  host call stack of guest thread %s (%d), innermost first:\n%s", gn ? gn : "?", t, hs);
+            }
+        }
+#endif
     }
     wdp("nvn_vk_watchdog: ======== end of the report; also appended to %s ========\n\n", path);
     fflush(stdout);
@@ -259,6 +272,20 @@ static uint32_t  wd_main(void *arg) {
     while (!g_wd_quit) {
         plat_sleep_ms(500);
         int64_t b = g_wd_beat;
+#ifdef __APPLE__
+        {   /* iOS port: a start that never shows a frame (a hang before the first present) is reported too: after 20 s with no
+             * frame and no program handed to the renderer, again after 80 and 320 s; time in the background does not count */
+            static int64_t t0, away; static double snext = 20; static int sdumps;
+            int64_t nowt = tk();
+            if (!t0) t0 = nowt;
+            if (!b && !g_wd_quit) {
+                if (plat_window_minimized(nvn_front_hwnd())) { away += (int64_t)(fq.QuadPart / 2); continue; }
+                double s0 = (double)(nowt - t0 - away) / (double)fq.QuadPart;
+                if (s0 >= snext && sdumps < 3 && g_fp_serial == 0) { sdumps++; printf("nvn_vk_watchdog: no frame and no program %.0f s after the start: a report of the threads\n", s0); wd_dump(s0, g_wd_try); snext = s0 * 4; }
+                continue;
+            }
+        }
+#endif
         if (!b || !V.alive || g_wd_quit) continue;  /* armed by the first frame that reaches the window */
         {   /* 0.4.2: a loading screen that does not end while frames still reach the window (issues 31, 34): the same report
              * after 60 s of only a loading screen, again after 3 and 9 times as long. Not during the first-start bar

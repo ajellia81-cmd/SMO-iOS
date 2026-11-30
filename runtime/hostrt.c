@@ -5,6 +5,12 @@
 #include "plat.h"
 #include "runtime.h"
 #include "hostrt.h"
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <pthread.h>
+#include <dlfcn.h>
+#include <string.h>
+#endif
 #ifdef SMO_LAYOUT_SDK_BASE
 #define SMO_SDK_BASE_ SMO_LAYOUT_SDK_BASE
 #else
@@ -684,8 +690,62 @@ static void peek_handler(int sig, siginfo_t *si, void *uc) {
 }
 int host_stack_of_thread(int tid, char *out, size_t n) {
 #ifdef __APPLE__
-    /* iOS port: no tgkill and no real-time signals on Darwin: another thread's host stack is not read (diagnostics only) */
-    (void)tid; return n ? snprintf(out, n, "    (another thread's host stack is not read on iOS)\n") : 0;
+    /* iOS port: no tgkill on Darwin, but Mach lets a thread of the task be suspended and its registers read: the thread is
+     * found by its id (pthread_threadid_np, truncated as plat_tid), suspended, its pc / lr and frame-pointer chain copied
+     * (arm64 Darwin code keeps frame pointers; each frame is checked to lie in that thread's stack), resumed; only then are
+     * names looked up. Nothing is allocated or printed while it is suspended. Diagnostics only. */
+    static int lock;
+    if (!tid || !n) return 0;
+    while (__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) plat_sleep_ms(1);
+    thread_act_array_t list; mach_msg_type_number_t cnt = 0; mach_port_t th = MACH_PORT_NULL;
+    int w = 0;
+    if (task_threads(mach_task_self(), &list, &cnt) == KERN_SUCCESS) {
+        for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+            thread_identifier_info_data_t ii; mach_msg_type_number_t ic = THREAD_IDENTIFIER_INFO_COUNT;
+            if (th == MACH_PORT_NULL && thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &ic) == KERN_SUCCESS && (uint32_t)ii.thread_id == (uint32_t)tid) th = list[i];
+            else mach_port_deallocate(mach_task_self(), list[i]);
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)list, cnt * sizeof(thread_act_t));
+    }
+    if (th == MACH_PORT_NULL) w = snprintf(out, n, "    (no such thread)\n");
+    else if (th == mach_thread_self()) { mach_port_deallocate(mach_task_self(), th); w = snprintf(out, n, "    (the watchdog's own thread)\n"); }
+    else {
+        uint64_t pcs[64]; int np = 0;
+        pthread_t pt = pthread_from_mach_thread_np(th);
+        uintptr_t hi = pt ? (uintptr_t)pthread_get_stackaddr_np(pt) : 0, lo = pt ? hi - pthread_get_stacksize_np(pt) : 0;
+        if (thread_suspend(th) == KERN_SUCCESS) {
+            arm_thread_state64_t st; mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+            if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &sc) == KERN_SUCCESS) {
+                uint64_t pc = (uint64_t)arm_thread_state64_get_pc(st), lr = (uint64_t)arm_thread_state64_get_lr(st), fp = (uint64_t)arm_thread_state64_get_fp(st);
+                pcs[np++] = pc & 0x000000ffffffffffULL; pcs[np++] = lr & 0x000000ffffffffffULL;
+                while (np < 64 && fp && (fp & 7) == 0 && fp >= lo && fp + 16 <= hi) {
+                    uint64_t nfp = ((uint64_t *)(uintptr_t)fp)[0], ret = ((uint64_t *)(uintptr_t)fp)[1] & 0x000000ffffffffffULL;
+                    if (!ret) break;
+                    pcs[np++] = ret;
+                    if (nfp <= fp) break;
+                    fp = nfp;
+                }
+            }
+            thread_resume(th);
+        }
+        mach_port_deallocate(mach_task_self(), th);
+        if (!np) w = snprintf(out, n, "    (its registers could not be read)\n");
+        uint64_t last = 0;
+        for (int i = 0; i < np && w < (int)n - 200; i++) {
+            Dl_info di;
+            const char *mod = "?", *sym = NULL;
+            uintptr_t base = 0;
+            if (dladdr((void *)(uintptr_t)pcs[i], &di)) { mod = di.dli_fname ? di.dli_fname : "?"; base = (uintptr_t)di.dli_fbase; sym = di.dli_sname; }
+            const char *bn = strrchr(mod, '/');
+            uint64_t g = guest_function_of(pcs[i]);
+            w += snprintf(out + w, n - w, "    %s+0x%llx%s%s", bn ? bn + 1 : mod, (unsigned long long)(pcs[i] - base), sym ? " " : "", sym ? sym : "");
+            if (g && g != last) w += snprintf(out + w, n - w, "   [guest f_%llx]", (unsigned long long)g);
+            w += snprintf(out + w, n - w, "\n");
+            if (g) last = g;
+        }
+    }
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    return w;
 #else
     static int lock;
     if (!tid || !n) return 0;
