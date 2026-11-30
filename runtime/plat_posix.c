@@ -49,9 +49,13 @@ void plat_exit(int code) {
 }
 
 void plat_sleep_ns(int64_t ns) {
-    if (ns <= 0) { sched_yield(); return; }
-    struct timespec t = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
-    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    PLAT_GATE_OUT();
+    if (ns <= 0) sched_yield();
+    else {
+        struct timespec t = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
+        while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    }
+    PLAT_GATE_IN();
 }
 
 /* ---------------------------------------------------------------- aligned heap blocks
@@ -546,6 +550,7 @@ int64_t plat_spinhot_ns_ = -1;                        /* plat.h: the hot threads
 
 int plat_event_wait(plat_event *e, uint32_t ms) {
     if (ms) PLAT_SPIN_WHILE(!__atomic_load_n(&e->set, __ATOMIC_ACQUIRE));         /* plat.h: spinning before blocking */
+    PLAT_GATE_OUT();
     pthread_mutex_lock(&e->m);
     if (!e->set && ms) {
         struct timespec t;
@@ -561,6 +566,7 @@ int plat_event_wait(plat_event *e, uint32_t ms) {
     int ok = e->set;
     if (ok && !e->manual) e->set = 0;
     pthread_mutex_unlock(&e->m);
+    PLAT_GATE_IN();
     return ok;
 }
 
@@ -819,6 +825,7 @@ void plat_sem_release(plat_sem *s, int n) {
 }
 
 int plat_sem_wait(plat_sem *s, uint32_t ms) {
+    PLAT_GATE_OUT();
     pthread_mutex_lock(&s->m);
     if (ms == PLAT_INFINITE) while (!s->count) pthread_cond_wait(&s->c, &s->m);
     else if (!s->count) {
@@ -832,6 +839,7 @@ int plat_sem_wait(plat_sem *s, uint32_t ms) {
     int ok = s->count > 0;
     if (ok) s->count--;
     pthread_mutex_unlock(&s->m);
+    PLAT_GATE_IN();
     return ok;
 }
 

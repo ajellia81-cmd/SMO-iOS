@@ -283,8 +283,77 @@ static int console_cores(void) {
     return g_cc;
 }
 /* t NULL with self set: the calling thread; t NULL without self: a thread not started yet (applied when it starts) */
+#ifdef SMO_IOS
+/* iOS port (2026-11-30): THE CONSOLE CORE GATE. iOS cannot hold a thread on a processor, so the console core model above
+ * is not possible there (no affinity at all), and SMO needs it: with the game's threads scheduled freely, the first
+ * device run crashed on the loading path (a null object while EffectDataBase.szs was read), the failure the model was
+ * made for (see above: 4 of 6 free runs failed in sead heap code). What the model gives - the threads of one console
+ * core never run at the same moment, and the higher priority goes first - is given here by a lock per console core:
+ *   - a game thread holds the gate of its core (its ideal core) while it runs guest code;
+ *   - it gives the gate up for as long as it blocks, in every wait of the runtime (plat.h PLAT_GATE_OUT / IN: condition
+ *     variables, contended mutexes, events, semaphores, sleeps, yields), so a gate holder never blocks while holding it
+ *     and no wait can deadlock on a gate;
+ *   - a free gate goes to the waiting thread of the highest priority (the console's lowest number); equal ones in turn.
+ * Unlike the console, a running thread is not preempted: it keeps the gate until it next waits. Host threads (render,
+ * audio, movie) take no gate. SMO_IOS_CORE_GATE=0 turns it off (free scheduling, for comparison). */
+typedef struct { pthread_mutex_t m; pthread_cond_t cv; int busy; int waiting[64]; } CoreGate;
+static CoreGate g_gate[3] = {{PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}},
+                             {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}}};
+__thread int plat_gate_core_ = -1;
+static __thread int t_gate_want = -1, t_gate_prio = OS_DEFAULT_PRIORITY;
+static int g_gate_on = -1;
+static int gate_on(void) {
+    if (g_gate_on < 0) {
+        const char *e = getenv("SMO_IOS_CORE_GATE");
+        g_gate_on = !e || atoi(e) != 0;
+        printf("nn::os: console core gate %s (iOS: no processor affinity; one game thread of a console core runs at a time, the higher priority first; SMO_IOS_CORE_GATE=0 is free scheduling)\n",
+               g_gate_on ? "ON" : "OFF");
+    }
+    return g_gate_on;
+}
+static void gate_take(int core, int prio) {
+    CoreGate *g = &g_gate[core];
+    pthread_mutex_lock(&g->m);
+    g->waiting[prio]++;
+    for (;;) {
+        int higher = 0;
+        for (int p = 0; p < prio && !higher; p++) higher = g->waiting[p] != 0;
+        if (!g->busy && !higher) break;
+        pthread_cond_wait(&g->cv, &g->m);
+    }
+    g->waiting[prio]--;
+    g->busy = 1;
+    pthread_mutex_unlock(&g->m);
+    plat_gate_core_ = core;
+}
+static void gate_give(void) {
+    int core = plat_gate_core_;
+    if (core < 0) return;
+    plat_gate_core_ = -1;
+    CoreGate *g = &g_gate[core];
+    pthread_mutex_lock(&g->m);
+    g->busy = 0;
+    pthread_cond_broadcast(&g->cv);
+    pthread_mutex_unlock(&g->m);
+}
+void plat_gate_release_(void) { gate_give(); }
+void plat_gate_reacquire_(void) { if (t_gate_want >= 0 && plat_gate_core_ < 0) gate_take(t_gate_want, t_gate_prio); }
+/* the calling game thread: its core (from its mask) and priority; takes its gate (again) when the core changes */
+static void gate_self(uint64_t core_mask, int prio) {
+    if (!gate_on()) return;
+    int core = (int)(core_mask & 7 ? __builtin_ctzll(core_mask & 7) : OS_DEFAULT_CORE);
+    t_gate_prio = prio < 0 ? 0 : prio > 63 ? 63 : prio;
+    if (core != t_gate_want) { gate_give(); t_gate_want = core; }
+    if (plat_gate_core_ < 0) gate_take(core, t_gate_prio);
+}
+static void gate_leave(void) { gate_give(); t_gate_want = -1; }
+static int gate_my_priority(void);                    /* below: the running game thread's priority */
+#endif
 static void apply_sched(plat_thread *t, int self, uint64_t core_mask) {
     uintptr_t m = 0;
+#ifdef SMO_IOS
+    if (self) gate_self(core_mask, gate_my_priority());
+#endif
     if (!console_cores() || (!t && !self)) return;
     for (int i = 0; i < 3; i++) if (core_mask >> i & 1) m |= g_cc_core[i];
     plat_thread_set_affinity(t, m ? m : g_cc_core[0]);
@@ -399,6 +468,9 @@ static void thread_main(void *arg) {
     call_guest(c, o->fn);
     tls_run_destructors(c);
     trace_printf("--- thread %llx finished\n", (unsigned long long)o->key);
+#ifdef SMO_IOS
+    gate_leave();                                     /* iOS port: the core gate goes to the next thread of the core */
+#endif
     plat_mutex_lock(&o->cs);
     o->finished = 1;
     plat_cond_broadcast(&o->cv);
@@ -482,6 +554,9 @@ static void process_priority(void) {
 /* boot.c, on the main guest thread before the game starts: main.npdm gives it core 0 and priority 44 - 28 = 16 */
 void os_apply_main_sched(void) {
     process_priority();
+#ifdef SMO_IOS
+    gate_self(1ull << OS_DEFAULT_CORE, gate_my_priority());     /* iOS port: the main thread takes core 0's gate */
+#endif
     if (!console_cores()) return;
     apply_sched(NULL, 1, 1ull << OS_DEFAULT_CORE);
     plat_thread_set_priority(NULL, host_priority(OS_DEFAULT_PRIORITY));
@@ -504,6 +579,9 @@ static void os_ChangeThreadPriority(Ctx *c) {
     int old = o->priority;
     oslog("  change priority of %s: %d -> %d (called from %llx)\n", A0 == (uint64_t)(uintptr_t)g_main_thread ? "the main thread" : o->name ? (const char *)(uintptr_t)o->name : "?", old, (int)A1, (unsigned long long)c->x[30]);
     o->priority = (int)A1;
+#ifdef SMO_IOS
+    if (A0 == t_thread && plat_gate_core_ >= 0) t_gate_prio = o->priority < 0 ? 0 : o->priority > 63 ? 63 : o->priority;     /* the gate's order */
+#endif
     if (o->thread) plat_thread_set_priority(o->thread, host_priority(o->priority));
     else if (A0 == (uint64_t)(uintptr_t)g_main_thread || A0 == t_thread) plat_thread_set_priority(NULL, host_priority(o->priority));
     RET((int64_t)old);
@@ -537,6 +615,9 @@ static Obj *thread_obj(uint64_t key) {
     if (!o->core_set) { o->core_set = 1; o->ideal_core = OS_DEFAULT_CORE; o->core_mask = 1ull << OS_DEFAULT_CORE; if (!o->priority) o->priority = OS_DEFAULT_PRIORITY; }
     return o;
 }
+#ifdef SMO_IOS
+static int gate_my_priority(void) { Obj *me = t_thread ? thread_obj(t_thread) : NULL; return me && me->priority ? me->priority : OS_DEFAULT_PRIORITY; }
+#endif
 static void os_SetThreadCoreMask(Ctx *c) {            /* (ThreadType*, int idealCore, Bit64 affinityMask) */
     Obj *o = thread_obj(A0);
     int ideal = (int)A1;

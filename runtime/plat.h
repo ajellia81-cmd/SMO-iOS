@@ -154,7 +154,24 @@ static inline void plat_mutex_init(plat_mutex *m) {
 }
 static inline int plat_mutex_init_spin(plat_mutex *m, uint32_t spin) { (void)spin; plat_mutex_init(m); return 1; }
 static inline void plat_mutex_destroy(plat_mutex *m) { pthread_mutex_destroy(m); }
+#ifdef SMO_IOS
+/* iOS port: the console core gate (os_threads.c). A game thread holds its console core's gate while it runs and gives
+ * it up for as long as it blocks; these hooks do that around every wait of the runtime. -1: no gate held (host threads,
+ * or a game thread blocked). */
+extern __thread int plat_gate_core_;
+void plat_gate_release_(void);
+void plat_gate_reacquire_(void);
+#define PLAT_GATE_OUT() int pg_held_ = plat_gate_core_ >= 0; if (pg_held_) plat_gate_release_()
+#define PLAT_GATE_IN() do { if (pg_held_) plat_gate_reacquire_(); } while (0)
+static inline void plat_mutex_lock(plat_mutex *m) {
+    if (plat_gate_core_ >= 0 && pthread_mutex_trylock(m) != 0) { plat_gate_release_(); pthread_mutex_lock(m); plat_gate_reacquire_(); return; }
+    pthread_mutex_lock(m);
+}
+#else
+#define PLAT_GATE_OUT() do {} while (0)
+#define PLAT_GATE_IN() do {} while (0)
 static inline void plat_mutex_lock(plat_mutex *m) { pthread_mutex_lock(m); }
+#endif
 static inline void plat_mutex_unlock(plat_mutex *m) { pthread_mutex_unlock(m); }
 static inline int plat_mutex_trylock(plat_mutex *m) { return pthread_mutex_trylock(m) == 0; }
 static inline void plat_cond_init(plat_cond *c) { pthread_cond_init(c, NULL); }
@@ -162,13 +179,19 @@ static inline int64_t plat_now_ns(void) { struct timespec t; clock_gettime(CLOCK
 /* Waits on CLOCK_MONOTONIC (pthread_cond_clockwait: Android API 30, glibc 2.30), so a change of the wall clock cannot
  * lengthen or shorten the wait. */
 static inline int plat_cond_wait(plat_cond *c, plat_mutex *m, uint32_t ms) {
-    if (ms == PLAT_INFINITE) { pthread_cond_wait(c, m); return 1; }
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    t.tv_sec += ms / 1000;
-    t.tv_nsec += (long)(ms % 1000) * 1000000L;
-    if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
-    return pthread_cond_clockwait(c, m, CLOCK_MONOTONIC, &t) == 0;
+    PLAT_GATE_OUT();
+    int r = 1;
+    if (ms == PLAT_INFINITE) pthread_cond_wait(c, m);
+    else {
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        t.tv_sec += ms / 1000;
+        t.tv_nsec += (long)(ms % 1000) * 1000000L;
+        if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+        r = pthread_cond_clockwait(c, m, CLOCK_MONOTONIC, &t) == 0;
+    }
+    PLAT_GATE_IN();                                    /* with m held: allowed (a gate holder never blocks while it holds the gate) */
+    return r;
 }
 static inline void plat_cond_signal(plat_cond *c) { pthread_cond_signal(c); }
 static inline void plat_cond_broadcast(plat_cond *c) { pthread_cond_broadcast(c); }
@@ -181,11 +204,15 @@ static inline int64_t plat_qpc(void) { return plat_now_ns(); }
 static inline int64_t plat_qpf(void) { return 1000000000; }
 static inline uint64_t plat_ms64(void) { return (uint64_t)(plat_now_ns() / 1000000); }
 static inline void plat_sleep_ms(uint32_t ms) {
-    if (!ms) { sched_yield(); return; }
-    struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
-    while (nanosleep(&t, &t) != 0) {}
+    PLAT_GATE_OUT();
+    if (!ms) sched_yield();
+    else {
+        struct timespec t = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+        while (nanosleep(&t, &t) != 0) {}
+    }
+    PLAT_GATE_IN();
 }
-static inline void plat_yield(void) { sched_yield(); }
+static inline void plat_yield(void) { PLAT_GATE_OUT(); sched_yield(); PLAT_GATE_IN(); }
 #ifdef __APPLE__
 static inline uint32_t plat_tid(void) { return smo_darwin_tid(); }
 #else
