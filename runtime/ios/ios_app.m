@@ -355,7 +355,7 @@ static UIViewController *top_controller(void) {
 static void show_missing(const char *missing) {
     NSString *msg = [NSString stringWithFormat:
         @"Put the game's files in this app's folder with the Files app (On My iPhone > %@), then open the app again.\n\nMissing:\n%s\nSee docs/IOS.md.",
-        NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"SMO", missing];
+        NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"] ?: @"Odyssey", missing];
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Game files missing" message:msg preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"Check again" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; }]];
     [top_controller() presentViewController:ac animated:YES completion:nil];
@@ -387,7 +387,7 @@ int main(int argc, char *argv[]) {
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");          /* dimmed: a first swipe shows it, a second leaves */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { printf("SDL_Init failed: %s\n", SDL_GetError()); fflush(stdout); return 1; }
-    g_win = SDL_CreateWindow("Super Mario Odyssey", 0, 0, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_METAL);
+    g_win = SDL_CreateWindow("Odyssey", 0, 0, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_METAL);
     if (!g_win) { printf("no window: %s\n", SDL_GetError()); fflush(stdout); return 1; }
     g_view = SDL_Metal_CreateView(g_win);
     window_metrics();

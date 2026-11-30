@@ -137,7 +137,9 @@ Documents/
 - `tools/target.py`: `SMO_LAYOUT=ios` — 게스트 주소 범위를 0x8_0000_0000부터 둬요(iOS 앱의 63GB 주소 공간 안).
 - `tools/ios/build_ios.py`: 빌드 전체. `wraps.py`: Apple 링커에 `--wrap`이 없어서 lift된 C에서 이름을 바꿔 같은 일을 해요.
   `patch_sdl_ios.py` + `sdl/mfi_rumble.m`: SDL3의 iOS 패치(DOAXBV iOS 포트에서 가져옴).
-- `packaging/ios/`: `Info.plist`, 권한(`increased-memory-limit`, `extended-virtual-addressing`), 포트 자체 아이콘.
+- `packaging/ios/`: `Info.plist`, 권한(`increased-memory-limit`, `extended-virtual-addressing`), 아이콘.
+- 앱 이름은 안드로이드판과 같은 **Odyssey**, 아이콘도 안드로이드판의 것(`tools/android/make_icon.py`의 직접 그린 그림:
+  밤하늘, 고리 있는 행성, 별)이에요. `tools/ios/make_icon.py`가 정사각형 iOS 아이콘으로 만들어요.
 
 ## 아직 확인할 것
 
