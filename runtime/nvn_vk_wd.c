@@ -15,6 +15,10 @@
 #ifdef _WIN32
 #include <tlhelp32.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <pthread.h>
+#endif
 const char *guest_thread_name_of(uint32_t tid);       /* os_threads.c */
 int display_menu_held(void);                       /* display.c */
 /* fn_table / fn_table_count (runtime.h; -Dfn_table=(*game_fn_table_p)): the lifted game's functions, by guest address */
@@ -246,15 +250,29 @@ static void wd_dump(double stall_s, int64_t tries_since) {
             wdp("  host call stack of the %s (%d), innermost first:\n%s", th[k].what, th[k].tid, hs);
         }
 #ifdef __APPLE__
-        {   /* iOS port: every guest thread's host stack (the hang may be in any of them) */
-            int guest_thread_info(int i, Ctx **c, const char **name, plat_thread **h);
-            Ctx *gc; const char *gn; plat_thread *gh;
-            for (int i = 0; guest_thread_info(i, &gc, &gn, &gh); i++) {
-                if (!gh) continue;
-                int t = (int)plat_thread_id(gh);
-                if (t == th[1].tid || t == th[2].tid) continue;
-                host_stack_of_thread(t, hs, sizeof hs);
-                wdp("  host call stack of guest thread %s (%d), innermost first:\n%s", gn ? gn : "?", t, hs);
+        {   /* iOS port: EVERY thread of the app (game, renderer, workers, sound, UIKit): its name, state, CPU use and host
+             * call stack, so the thread that holds what the others wait for is in the report too */
+            thread_act_array_t list; mach_msg_type_number_t cnt = 0;
+            if (task_threads(mach_task_self(), &list, &cnt) == KERN_SUCCESS) {
+                wdp("  all %u threads of the app:\n", (unsigned)cnt);
+                for (mach_msg_type_number_t i = 0; i < cnt; i++) {
+                    thread_identifier_info_data_t ii; mach_msg_type_number_t ic = THREAD_IDENTIFIER_INFO_COUNT;
+                    thread_basic_info_data_t bi; mach_msg_type_number_t bc = THREAD_BASIC_INFO_COUNT;
+                    char name[64] = "";
+                    uint32_t t = 0;
+                    if (thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &ic) == KERN_SUCCESS) t = (uint32_t)ii.thread_id;
+                    int have_b = thread_info(list[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &bc) == KERN_SUCCESS;
+                    pthread_t pt = pthread_from_mach_thread_np(list[i]);
+                    if (pt) pthread_getname_np(pt, name, sizeof name);
+                    const char *gn = guest_thread_name_of(t);
+                    static const char *rs[] = {"?", "running", "stopped", "waiting", "uninterruptible", "halted"};
+                    wdp("  thread %u \"%s\"%s%s%s: %s, cpu %.1f%%, user %d.%03d s\n", (unsigned)t, name, gn ? " (guest thread " : "", gn ? gn : "", gn ? ")" : "",
+                        have_b && bi.run_state >= 1 && bi.run_state <= 5 ? rs[bi.run_state] : "?", have_b ? bi.cpu_usage / 10.0 : 0.0,
+                        have_b ? bi.user_time.seconds : 0, have_b ? bi.user_time.microseconds / 1000 : 0);
+                    mach_port_deallocate(mach_task_self(), list[i]);
+                    if (t && t != plat_tid()) { host_stack_of_thread((int)t, hs, sizeof hs); wdp("%s", hs); }
+                }
+                vm_deallocate(mach_task_self(), (vm_address_t)list, cnt * sizeof(thread_act_t));
             }
         }
 #endif
