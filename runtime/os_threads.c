@@ -296,33 +296,51 @@ static int console_cores(void) {
  *   - a free gate goes to the waiting thread of the highest priority (the console's lowest number); equal ones in turn.
  * Unlike the console, a running thread is not preempted: it keeps the gate until it next waits. Host threads (render,
  * audio, movie) take no gate. SMO_IOS_CORE_GATE=0 turns it off (free scheduling, for comparison). */
-typedef struct { pthread_mutex_t m; pthread_cond_t cv; int busy; int waiting[64]; } CoreGate;
-static CoreGate g_gate[3] = {{PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}},
-                             {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}}};
+typedef struct { pthread_mutex_t m; pthread_cond_t cv; int holders; int waiting[64]; uint64_t holder; } CoreGate;
+static CoreGate g_gate[3] = {{PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}, 0}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}, 0},
+                             {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, {0}, 0}};
 __thread int plat_gate_core_ = -1;
 static __thread int t_gate_want = -1, t_gate_prio = OS_DEFAULT_PRIORITY;
-static int g_gate_on = -1;
+static int g_gate_on = -1, g_gate_ms = 50;
+static volatile int32_t g_gate_timeouts;
+static const char *gate_thread_name(uint64_t key);    /* below */
+static uint64_t gate_me(void);                       /* below: t_thread */
 static int gate_on(void) {
     if (g_gate_on < 0) {
-        const char *e = getenv("SMO_IOS_CORE_GATE");
+        const char *e = getenv("SMO_IOS_CORE_GATE"), *ms = getenv("SMO_IOS_CORE_GATE_MS");
         g_gate_on = !e || atoi(e) != 0;
-        printf("nn::os: console core gate %s (iOS: no processor affinity; one game thread of a console core runs at a time, the higher priority first; SMO_IOS_CORE_GATE=0 is free scheduling)\n",
-               g_gate_on ? "ON" : "OFF");
+        if (ms && atoi(ms) > 0) g_gate_ms = atoi(ms);
+        printf("nn::os: console core gate %s (iOS: no processor affinity; one game thread of a console core runs at a time, the higher priority first; "
+               "a thread waits at most %d ms for its gate, then runs beside the holder; SMO_IOS_CORE_GATE=0 is free scheduling, SMO_IOS_CORE_GATE_MS the wait)\n",
+               g_gate_on ? "ON" : "OFF", g_gate_ms);
     }
     return g_gate_on;
 }
+/* The gate is taken when it is free and no thread of a higher priority waits for it, or after g_gate_ms at the latest:
+ * a holder that blocks in a wait the runtime does not see (a raw lock, a spin on another thread of its core) must not
+ * stop its core for good. Such a time-out is logged (the first 40) with both threads: that is a wait to hook. */
 static void gate_take(int core, int prio) {
     CoreGate *g = &g_gate[core];
     pthread_mutex_lock(&g->m);
     g->waiting[prio]++;
+    int64_t t0 = plat_now_ns(), deadline = t0 + (int64_t)g_gate_ms * 1000000;
     for (;;) {
         int higher = 0;
         for (int p = 0; p < prio && !higher; p++) higher = g->waiting[p] != 0;
-        if (!g->busy && !higher) break;
-        pthread_cond_wait(&g->cv, &g->m);
+        if (!g->holders && !higher) break;
+        int64_t left = deadline - plat_now_ns();
+        if (left <= 0) {
+            int32_t n = plat_atomic_inc(&g_gate_timeouts);
+            if (n <= 40) printf("nn::os: core gate %d: %s (priority %d) waited %d ms, runs beside %s%s\n", core, gate_thread_name(gate_me()), prio, g_gate_ms,
+                                g->holders ? gate_thread_name(g->holder) : "(a thread of a higher priority waiting)", n == 40 ? " (no more of these are logged)" : "");
+            break;
+        }
+        struct timespec rel = {(time_t)(left / 1000000000), (long)(left % 1000000000)};
+        pthread_cond_timedwait_relative_np(&g->cv, &g->m, &rel);
     }
     g->waiting[prio]--;
-    g->busy = 1;
+    g->holders++;
+    g->holder = gate_me();
     pthread_mutex_unlock(&g->m);
     plat_gate_core_ = core;
 }
@@ -332,7 +350,7 @@ static void gate_give(void) {
     plat_gate_core_ = -1;
     CoreGate *g = &g_gate[core];
     pthread_mutex_lock(&g->m);
-    g->busy = 0;
+    if (g->holders > 0) g->holders--;
     pthread_cond_broadcast(&g->cv);
     pthread_mutex_unlock(&g->m);
 }
@@ -375,6 +393,9 @@ static int host_priority(int prio) {
 
 /* ---------------------------------------------------------------- threads */
 static _Thread_local uint64_t t_thread;          /* guest ThreadType* of the running thread */
+#ifdef SMO_IOS
+static uint64_t gate_me(void) { return t_thread; }
+#endif
 static _Thread_local uint64_t t_tls[64];
 static uint64_t g_tls_dtor[64];                       /* guest destructor of each slot, 0 = none */
 static volatile int32_t g_tls_used[64];
@@ -617,6 +638,11 @@ static Obj *thread_obj(uint64_t key) {
 }
 #ifdef SMO_IOS
 static int gate_my_priority(void) { Obj *me = t_thread ? thread_obj(t_thread) : NULL; return me && me->priority ? me->priority : OS_DEFAULT_PRIORITY; }
+static const char *gate_thread_name(uint64_t key) {
+    if (!key || key == (uint64_t)(uintptr_t)g_main_thread) return "the main thread";
+    Obj *o = thread_obj(key);
+    return o && o->name ? (const char *)(uintptr_t)o->name : "a thread";
+}
 #endif
 static void os_SetThreadCoreMask(Ctx *c) {            /* (ThreadType*, int idealCore, Bit64 affinityMask) */
     Obj *o = thread_obj(A0);
