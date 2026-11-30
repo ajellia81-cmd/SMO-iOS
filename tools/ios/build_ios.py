@@ -436,7 +436,7 @@ def step_app(host_objs):
 
 
 # names the lifted game and the generated tables define (build/ios/lift, build/ios/gen): the link check leaves them out
-GENERATED = re.compile(r'^_(?:__real_|__wrap_)?(?:f_[0-9a-f]+|imp_\w+|h_\w+|call_indirect|fn_table\w*|dyn_syms\w*|sdk_\w+|g_import_addr|'
+GENERATED = re.compile(r'^_(?:__real_|__wrap_)?(?:f_[0-9a-f]+|imp_\w+|h_\w+|call_indirect|fn_table\w*|dyn_sym\w*|sdk_\w+|g_import_addr|'
                        r'guest_\w+_gen|lifted_\w+)$')
 
 
