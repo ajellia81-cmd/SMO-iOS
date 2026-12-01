@@ -1243,7 +1243,15 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     plat_mutex_lock(&g_sh_lock);
     Pipe *p = pipe_find(k, h);
     int was_queued = 0;
-    if (skip_active() && !(p && p->state == 2)) {  /* shader_wait = skip: a pipeline that is not there is made by a worker; ready stage libraries are linked here (microseconds) */
+    /* iOS port: only a draw into a target with depth (the 3D scene) is left out; one without (the post effects, full-screen
+     * composites, fades, the layouts) waits for its pipeline. Turning the camera left a full-screen pass out and the frame
+     * came out black (log of 2026-11-30, 1355 draws left out). */
+#ifdef SMO_IOS
+    int skippable = k->dfmt != 0;
+#else
+    int skippable = 1;
+#endif
+    if (skippable && skip_active() && !(p && p->state == 2)) {  /* shader_wait = skip: a pipeline that is not there is made by a worker; ready stage libraries are linked here (microseconds) */
         int libs_ready = D.has_gpl && gpl_sep() && !k->sshade && (fs ? vs->lib_state == 2 && fs->lib_state == 2 : vs->lib2_state == 2);
         if (!(libs_ready && (!p || p->state == 0))) {
             if (!p) { Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = pipe_new(k, vs, fs, h, 0); job_push_front(j); }

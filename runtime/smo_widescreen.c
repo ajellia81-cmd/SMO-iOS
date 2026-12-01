@@ -23,6 +23,8 @@
 
 void __real_f_40009cf324(Ctx *c);
 void __real_f_4000afeca0(Ctx *c);
+void __real_f_4000b0a35c(Ctx *c);
+void __real_f_4000b0a798(Ctx *c);
 float nvn_vk_window_aspect(void);                    /* nvn_vk_draw.c: the window's width / height as the app sees it (0 until the first present) */
 
 static int ws_on(void) {
@@ -76,3 +78,45 @@ void __wrap_f_4000afeca0(Ctx *c) {                   /* nn::ui2d::DrawInfo::SetP
     static int logged;
     if (!logged) { logged = 1; printf("smo_widescreen: a 16:9 layout projection squeezed by %.3f\n", k); fflush(stdout); }
 }
+
+/* iOS port: full-screen pictures of a squeezed layout. Step 3 keeps each layout 16:9 in the middle, and with it the pictures
+ * meant to cover the whole screen: the pause menu's blurred picture of the game, the fades of a scene change, a stage's tint
+ * over the view, all ended at the edges of the 16:9 middle (iPhone, 2026-11-30: the pause picture narrowed, a seam at the
+ * 16:9 edges in the Cap Kingdom). A picture pane at least as large as the 1280 x 720 layout is made wider by what the
+ * squeeze takes away (1 / k) while it is calculated and drawn, then given back its size: it covers the window again, the
+ * others keep their shape. nn::ui2d::Pane fields (public nnheaders, Pane.h): mScale at 0x48, mSize (width, height) at 0x50,
+ * mPanelName at 0xb8. Functions (OdysseyDecomp's list for 1.0.0): nn::ui2d::Picture::Calculate [0xb0a35c],
+ * nn::ui2d::Picture::DrawSelf [0xb0a798]. */
+static float pane_f(uint64_t a) { uint32_t u = rd32(a); float f; memcpy(&f, &u, 4); return f; }
+static void pane_setf(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(a, u); }
+static float full_k(uint64_t pane) {                 /* the width factor for a full-screen picture of a squeezed layout, else 0 */
+    if (!ws_on() || !g_ws_active) return 0.0f;
+    float a = ws_aspect();
+    if (a <= 0.0f) return 0.0f;
+    float w = pane_f(pane + 0x50), h = pane_f(pane + 0x54), sx = pane_f(pane + 0x48), sy = pane_f(pane + 0x4c);
+    if (sx < 0) sx = -sx;
+    if (sy < 0) sy = -sy;
+    if (!(w * sx >= 1270.0f && h * sy >= 710.0f && w * sx < 8000.0f)) return 0.0f;
+    float k = (16.0f / 9.0f) / a;
+    static int logged;
+    if (logged < 12) {
+        char name[26]; int i;
+        for (i = 0; i < 25; i++) { uint32_t u = rd32((pane + 0xb8 + i) & ~3ull); name[i] = (char)(u >> (((pane + 0xb8 + i) & 3) * 8)); if (!name[i]) break; }
+        name[i < 25 ? i : 25] = 0;
+        logged++;
+        printf("smo_widescreen: full-screen picture \"%s\" (%.0f x %.0f) widened by %.3f\n", name, w * sx, h * sy, 1.0f / k);
+        fflush(stdout);
+    }
+    return k;
+}
+static void widened_call(Ctx *c, void (*real)(Ctx *)) {
+    uint64_t pane = c->x[0];
+    float k = full_k(pane);
+    if (k <= 0.0f) { real(c); return; }
+    float w = pane_f(pane + 0x50);
+    pane_setf(pane + 0x50, w / k);
+    real(c);
+    pane_setf(pane + 0x50, w);
+}
+void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /* nn::ui2d::Picture::Calculate(this, DrawInfo &, CalculateContext &, bool) */
+void __wrap_f_4000b0a798(Ctx *c) { widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */

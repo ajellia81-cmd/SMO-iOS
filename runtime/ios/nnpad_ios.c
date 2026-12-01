@@ -292,6 +292,13 @@ void ios_pad_poll_main(void) {                      /* main thread */
     for (int i = 0; i < MAXPAD; i++) {
         Pad *p = &g_pad[i];
         if (!p->used || !p->pad) continue;
+        if (!SDL_GamepadConnected(p->pad)) {        /* a removal SDL did not report as an event (seen with a Backbone): the slot is freed
+                                                       here, so touch = auto brings the touch controls back */
+            printf("nnpad: controller of player %d is gone (found by polling)\n", p->player + 1);
+            SDL_CloseGamepad(p->pad);
+            memset(p, 0, sizeof *p);
+            continue;
+        }
         uint64_t b = 0;
         float ax[6] = {0};
         if (!menu) {                                 /* while the Recomp menu is open the game gets nothing from the pads */

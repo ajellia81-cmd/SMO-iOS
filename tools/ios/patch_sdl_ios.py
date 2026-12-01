@@ -14,13 +14,6 @@ so a patched tree is recognised by either port.
 2. The MFi rumble is tools/sdl/mfi_rumble.m (see there): no stutter at the
    first vibration, vibration again after the background, no buzz that iOS
    ends after 30 s.
-3. (SMO iOS port) The controller's system buttons keep what iOS does with them.
-   SDL sets preferredSystemGestureState = Disabled on every button bound to a
-   system gesture (the Home / guide button) when a pad is added or opened, so
-   iOS no longer handles it (a short press: the Backbone app, the game overlay)
-   and every press reaches the app. The player wants iOS's own handling: the
-   state is left at iOS's default, and the app gets only what iOS passes on
-   (runtime/ios/ios_app.m opens the Recomp menu with it).
 """
 from pathlib import Path
 import sys
@@ -101,27 +94,3 @@ static bool IOS_JoystickOpen(SDL_Joystick *joystick, int device_index)
 }"""),
 ])
 
-
-# 3. The system buttons: iOS's own handling kept (SMO iOS port).
-patch("src/joystick/apple/SDL_mfijoystick.m", [
-    ("""            if ([button isBoundToSystemGesture]) {
-                button.preferredSystemGestureState = GCSystemGestureStateDisabled;
-            }
-        }
-    }
-
-    if (@available(macOS 11.3, iOS 14.5, tvOS 14.5, *)) {""",
-     """            if ([button isBoundToSystemGesture]) {
-                /* SMO iOS port: left as iOS has it (iOS handles the Home button's system gestures) */
-            }
-        }
-    }
-
-    if (@available(macOS 11.3, iOS 14.5, tvOS 14.5, *)) {"""),
-    ("""                if ([button isBoundToSystemGesture]) {
-                    button.preferredSystemGestureState = GCSystemGestureStateDisabled;
-                }""",
-     """                if ([button isBoundToSystemGesture]) {
-                    /* SMO iOS port: left as iOS has it (iOS handles the Home button's system gestures) */
-                }"""),
-])

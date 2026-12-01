@@ -121,7 +121,10 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
 {
     NSError *error = nil;
     if (_player) {
-        [_player stopAtTime:CHHapticTimeImmediate error:nil];
+        @try {
+            [_player stopAtTime:CHHapticTimeImmediate error:nil];
+        } @catch (NSException *e) {
+        }
         _player = nil;
     }
     _playing = NO;
@@ -131,7 +134,13 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
                                                       relativeTime:0
                                                           duration:SDL3_RUMBLE_BUZZ_SECONDS];
     CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[ buzz ] parameters:@[] error:&error];
-    _player = pattern ? [_engine createPlayerWithPattern:pattern error:&error] : nil;
+    /* SMO iOS port: CoreHaptics throws (not an error) when the engine has stopped, as iOS does in the background before
+     * stoppedHandler runs: a renew due then ended the app (uncaught 'com.apple.CoreHaptics' ... checkEngineRunning). */
+    @try {
+        _player = (pattern && _engine_ok) ? [_engine createPlayerWithPattern:pattern error:&error] : nil;
+    } @catch (NSException *e) {
+        _player = nil;
+    }
     if (!_player) {
         _engine_ok = NO;
         return NO;
@@ -147,7 +156,13 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
     CHHapticDynamicParameter *p = [[CHHapticDynamicParameter alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl
                                                                                   value:level
                                                                            relativeTime:0];
-    if (![_player sendParameters:@[ p ] atTime:CHHapticTimeImmediate error:&error]) {
+    BOOL ok = NO;
+    @try {
+        ok = [_player sendParameters:@[ p ] atTime:CHHapticTimeImmediate error:&error];
+    } @catch (NSException *e) {
+        ok = NO;
+    }
+    if (!ok) {
         _engine_ok = NO;
         return NO;
     }
@@ -159,7 +174,10 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
     _level = intensity < 0.0f ? 0.0f : intensity > 1.0f ? 1.0f : intensity;
     if (_level == 0.0f) {
         if (_player && _playing) {
-            [_player stopAtTime:CHHapticTimeImmediate error:nil];
+            @try {
+                [_player stopAtTime:CHHapticTimeImmediate error:nil];
+            } @catch (NSException *e) {
+            }
         }
         _playing = NO;
         return;
@@ -178,7 +196,13 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
     }
     if (!_playing) {
         NSError *error = nil;
-        if (![_player startAtTime:CHHapticTimeImmediate error:&error]) {
+        BOOL ok = NO;
+        @try {
+            ok = [_player startAtTime:CHHapticTimeImmediate error:&error];
+        } @catch (NSException *e) {
+            ok = NO;
+        }
+        if (!ok) {
             _engine_ok = NO;
             return;
         }
@@ -193,7 +217,7 @@ API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0))
     __weak SDL3_RumbleMotor *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SDL3_RUMBLE_RENEW_SECONDS * NSEC_PER_SEC)), SDL3_RumbleQueue(), ^{
       SDL3_RumbleMotor *motor = weakSelf;
-      if (!motor || !motor->_playing || motor->_generation != generation || motor->_level <= 0.0f) {
+      if (!motor || !motor->_playing || !motor->_engine_ok || motor->_generation != generation || motor->_level <= 0.0f) {
           return;
       }
       @autoreleasepool {
