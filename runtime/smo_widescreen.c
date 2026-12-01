@@ -25,6 +25,8 @@ void __real_f_40009cf324(Ctx *c);
 void __real_f_4000afeca0(Ctx *c);
 void __real_f_4000b0a35c(Ctx *c);
 void __real_f_4000b0a798(Ctx *c);
+void __real_f_4000b14150(Ctx *c);
+void __real_f_4000b14ab4(Ctx *c);
 float nvn_vk_window_aspect(void);                    /* nvn_vk_draw.c: the window's width / height as the app sees it (0 until the first present) */
 
 static int ws_on(void) {
@@ -104,7 +106,7 @@ static float full_k(uint64_t pane) {                 /* the width factor for a f
         for (i = 0; i < 25; i++) { uint32_t u = rd32((pane + 0xb8 + i) & ~3ull); name[i] = (char)(u >> (((pane + 0xb8 + i) & 3) * 8)); if (!name[i]) break; }
         name[i < 25 ? i : 25] = 0;
         logged++;
-        printf("smo_widescreen: full-screen picture \"%s\" (%.0f x %.0f) widened by %.3f\n", name, w * sx, h * sy, 1.0f / k);
+        printf("smo_widescreen: full-screen pane \"%s\" (%.0f x %.0f) widened by %.3f\n", name, w * sx, h * sy, 1.0f / k);
         fflush(stdout);
     }
     return k;
@@ -120,3 +122,5 @@ static void widened_call(Ctx *c, void (*real)(Ctx *)) {
 }
 void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /* nn::ui2d::Picture::Calculate(this, DrawInfo &, CalculateContext &, bool) */
 void __wrap_f_4000b0a798(Ctx *c) { widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */
+void __wrap_f_4000b14150(Ctx *c) { widened_call(c, __real_f_4000b14150); }     /* nn::ui2d::Window::Calculate: a full-screen window pane (a frame or a backdrop) as a picture */
+void __wrap_f_4000b14ab4(Ctx *c) { widened_call(c, __real_f_4000b14ab4); }     /* nn::ui2d::Window::DrawSelf */
