@@ -91,6 +91,7 @@ void __wrap_f_4000afeca0(Ctx *c) {                   /* nn::ui2d::DrawInfo::SetP
  * nn::ui2d::Picture::DrawSelf [0xb0a798]. */
 static float pane_f(uint64_t a) { uint32_t u = rd32(a); float f; memcpy(&f, &u, 4); return f; }
 static void pane_setf(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(a, u); }
+int smo_capture_was_wide(void);                /* smo_capture.c */
 static float absf_(float v) { return v < 0 ? -v : v; }
 static float full_k(uint64_t pane) {                 /* the width factor for a full-screen pane of a squeezed layout, else 0 */
     if (!ws_on() || !g_ws_active) return 0.0f;
@@ -106,13 +107,17 @@ static float full_k(uint64_t pane) {                 /* the width factor for a f
     if (gx < sx) gx = sx;
     if (gy < sy) gy = sy;
     float ew = w * gx, eh = h * gy;
-    if (!(ew >= 1270.0f && eh >= 710.0f && ew < 20000.0f)) return 0.0f;
+    /* any height: a band across the whole width (the dark gradient under a stage's button guide, 2026-12-02 screenshot: the
+     * seam only in the lower part of the screen) has to reach the window's edges as well */
+    if (!(ew >= 1270.0f && eh >= 4.0f && ew < 20000.0f)) return 0.0f;
     float k = (16.0f / 9.0f) / a;
-    static uint64_t seen[32];
-    static int nseen;
     char name[26]; int i;
     for (i = 0; i < 25; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
     name[i < 25 ? i : 25] = 0;
+    /* a screen capture taken in a 16:9 scene (the mode menu before the opening) is a 16:9 picture: widened it was stretched */
+    if (!strncmp(name, "PicCapture", 10) && !smo_capture_was_wide()) return 0.0f;
+    static uint64_t seen[32];
+    static int nseen;
     uint64_t hsh = 1469598103934665603ull;
     for (i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
     int known = 0;

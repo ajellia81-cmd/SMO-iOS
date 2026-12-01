@@ -18,6 +18,8 @@ void __real_f_4000a80000(Ctx *c);
 void __real_f_4000793860(Ctx *c);
 void __real_f_40009d35b8(Ctx *c);
 void smo_frame_draw_after_step(void);
+int smo_widescreen_active(void);
+static int g_capture_wide = 1;           /* the last capture was asked for in a widened scene (smo_widescreen.c keeps it 16:9 if not) */
 
 /* THE FROZEN FIRST-CAPTURE CUTSCENE. A demo covers a camera cut with one frozen frame: al::requestCaptureScreenCover(actor, n)
  * sets the scene's ScreenCoverCtrl (+0 frames, +4 capture request). HakoniwaSequence::exePlayStage (each logic step) sees the
@@ -31,9 +33,11 @@ void smo_frame_draw_after_step(void);
 void __wrap_f_40009d35b8(Ctx *c) {                   /* (ScreenCaptureExecutor *this, bool draw_off, int index) */
     static int logged;
     if (logged < 16) { logged++; printf("smo_capture: screen capture asked for (index %d): the frame is drawn after this logic step\n", (int)(int32_t)c->x[2]); fflush(stdout); }
+    g_capture_wide = smo_widescreen_active();
     __real_f_40009d35b8(c);
     smo_frame_draw_after_step();
 }
+int smo_capture_was_wide(void) { return g_capture_wide; }
 
 static __thread int t_in_copy;
 static __thread uint64_t t_cap_tex, t_src_tex;
