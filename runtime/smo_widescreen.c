@@ -91,22 +91,35 @@ void __wrap_f_4000afeca0(Ctx *c) {                   /* nn::ui2d::DrawInfo::SetP
  * nn::ui2d::Picture::DrawSelf [0xb0a798]. */
 static float pane_f(uint64_t a) { uint32_t u = rd32(a); float f; memcpy(&f, &u, 4); return f; }
 static void pane_setf(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(a, u); }
-static float full_k(uint64_t pane) {                 /* the width factor for a full-screen picture of a squeezed layout, else 0 */
+static float absf_(float v) { return v < 0 ? -v : v; }
+static float full_k(uint64_t pane) {                 /* the width factor for a full-screen pane of a squeezed layout, else 0 */
     if (!ws_on() || !g_ws_active) return 0.0f;
     float a = ws_aspect();
     if (a <= 0.0f) return 0.0f;
-    float w = pane_f(pane + 0x50), h = pane_f(pane + 0x54), sx = pane_f(pane + 0x48), sy = pane_f(pane + 0x4c);
-    if (sx < 0) sx = -sx;
-    if (sy < 0) sy = -sy;
-    if (!(w * sx >= 1270.0f && h * sy >= 710.0f && w * sx < 8000.0f)) return 0.0f;
+    float w = pane_f(pane + 0x50), h = pane_f(pane + 0x54);
+    /* its size on the screen: by its global matrix (mMtx at 0x70, the last calculation's: the parents' scales too; a pane
+     * made small and scaled up by its parent covers the screen as well), at least by its own scale */
+    float gx = absf_(pane_f(pane + 0x70)), gy = absf_(pane_f(pane + 0x70 + 16));
+    float gy2 = absf_(pane_f(pane + 0x70 + 20));
+    if (gy2 > gy) gy = gy2;
+    float sx = absf_(pane_f(pane + 0x48)), sy = absf_(pane_f(pane + 0x4c));
+    if (gx < sx) gx = sx;
+    if (gy < sy) gy = sy;
+    float ew = w * gx, eh = h * gy;
+    if (!(ew >= 1270.0f && eh >= 710.0f && ew < 20000.0f)) return 0.0f;
     float k = (16.0f / 9.0f) / a;
-    static int logged;
-    if (logged < 12) {
-        char name[26]; int i;
-        for (i = 0; i < 25; i++) { uint32_t u = rd32((pane + 0xb8 + i) & ~3ull); name[i] = (char)(u >> (((pane + 0xb8 + i) & 3) * 8)); if (!name[i]) break; }
-        name[i < 25 ? i : 25] = 0;
-        logged++;
-        printf("smo_widescreen: full-screen pane \"%s\" (%.0f x %.0f) widened by %.3f\n", name, w * sx, h * sy, 1.0f / k);
+    static uint64_t seen[32];
+    static int nseen;
+    char name[26]; int i;
+    for (i = 0; i < 25; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
+    name[i < 25 ? i : 25] = 0;
+    uint64_t hsh = 1469598103934665603ull;
+    for (i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
+    int known = 0;
+    for (i = 0; i < nseen; i++) known |= seen[i] == hsh;
+    if (!known && nseen < 32) {
+        seen[nseen++] = hsh;
+        printf("smo_widescreen: full-screen pane \"%s\" (size %.0f x %.0f, on the screen %.0f x %.0f) widened by %.3f\n", name, w, h, ew, eh, 1.0f / k);
         fflush(stdout);
     }
     return k;

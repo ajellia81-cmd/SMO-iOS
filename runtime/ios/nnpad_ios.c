@@ -432,6 +432,24 @@ static void load_config(int force) {
         else if (!strcmp(key, "touch_player")) g_cfg.touch_p2 = atoi(val) == 2;
     }
     if (f) fclose(f);
+    {   /* once: the on/off ring of the earlier builds wrote "touch = off" when it was tapped; the ring is gone and touch = auto
+         * now shows the controls only without a controller, so a saved off from those builds is made auto (a line added at the
+         * end wins; the Recomp menu sets off again if that is wanted) */
+        char mk[PLAT_MAX_PATH];
+        snprintf(mk, sizeof mk, "%s/config/.touch_ring_gone", plat_data_root());
+        FILE *m = fopen(mk, "rb");
+        if (m) fclose(m);
+        else {
+            if (g_cfg.touch_mode == 2) {
+                FILE *a = fopen(path, "ab");
+                if (a) { fputs("touch = auto\n", a); fclose(a); }
+                g_cfg.touch_mode = 0;
+                printf("nnpad: controls: touch = off from the old on/off ring made auto (once)\n");
+            }
+            m = fopen(mk, "wb");
+            if (m) fclose(m);
+        }
+    }
     pthread_mutex_lock(&g_lock);
     memcpy(g_btn, btn, sizeof g_btn);
     memcpy(g_stick, st, sizeof g_stick);
