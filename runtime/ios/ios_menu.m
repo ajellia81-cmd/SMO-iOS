@@ -115,7 +115,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     _stack = [UIStackView new];
     _stack.axis = UILayoutConstraintAxisVertical; _stack.spacing = 4;
     [_scroll addSubview:_stack];
-    _restartNote = [self label:@"One or more changed options need the game started again: iOS cannot restart an app, so "Close to apply" closes it (after the save); open it again from LiveContainer."
+    _restartNote = [self label:@"One or more changed options need the game started again: iOS cannot restart an app, so \"Close to apply\" closes it (after the save); open it again from LiveContainer."
                           size:13 bold:YES color:[UIColor colorWithRed:0.96 green:0.65 blue:0.14 alpha:1]];
     _restartNote.numberOfLines = 0;
     UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[head, _scroll, _restartNote]];
@@ -169,7 +169,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     NSString *up = ini_get(&g_gfx, "upscaling", "bilinear").lowercaseString;
     __weak RecompMenu *me = self;
     [_rows addObject:[self button:@"Resume" action:^(MenuRow *r) { (void)r; ios_menu_toggle(); }]];
-    [_rows addObject:[self button:@"Restart" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
+    [_rows addObject:[self button:@"Close to apply" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
     [_rows addObject:[self button:@"Exit" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:NO]; }]; }]];
     [_rows addObject:[self header:@"Graphics"]];
     [_rows addObject:[self choice:0 key:"console_mode" label:@"Console mode" vals:@[@"docked", @"handheld"] names:@[@"Docked", @"Handheld"] def:@"docked" picture:NO restart:YES]];
