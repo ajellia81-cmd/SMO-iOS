@@ -278,8 +278,11 @@ class PatchedSection:
         for name, at, end in (('relocation', self._rel_at, self.size), ('AES-CTR-EX', self._ctr_at, self.data_size)):
             if not at or at[0] != 0 or any(b <= a for a, b in zip(at, at[1:])) or at[-1] >= end:
                 raise ValueError('%s: the %s table is not in order' % (patch.name, name))
-        if self.data_size > rel_off:
-            raise ValueError('%s: patch data (%#x) runs into the tables (%#x)' % (patch.name, self.data_size, rel_off))
+        # The AES-CTR-EX table may reach past the start of the tables: in update 1.3.0 its last range ends 0x8000 bytes
+        # after the relocation table starts. Only the section's end bounds it here;
+        # the relocation table never points storage 1 at the tables.
+        if self.data_size > psec['size']:
+            raise ValueError('%s: patch data (%#x) runs past the section (%#x)' % (patch.name, self.data_size, psec['size']))
 
     def pieces(self, off, size):
         """(storage, offset in it, length) covering [off, off + size) of the patched section; storage 0 is the base
