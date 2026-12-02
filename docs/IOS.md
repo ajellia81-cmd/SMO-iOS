@@ -148,3 +148,15 @@ Documents/
 - 실제 기기 확인 전이에요. iOS용 컴파일은 `check` 모드로 CI에서 확인해요.
 - 게스트 주소와 메모리: 자리가 막히면 로그의 `plat: no memory at ...` 아래에 빈 구간(`free ...`)이 나와요.
 - 2868×1320 렌더링의 성능: 무거우면 Resolution을 낮추거나 Frame generation을 써요.
+
+## 한국어 (선택)
+
+게임 1.0.0의 코드에는 한국어가 이미 들어 있지만(언어 목록의 KRko), 한국어 파일은 1.1.0 업데이트에서 추가됐습니다.
+본인의 업데이트 NSP(1.1.0 이상, 이름에 `[0100000000010800]`)에서 한국어 파일만 꺼내 모드로 넣습니다. 게임의 나머지는 1.0.0 그대로입니다.
+
+1. PC에서 업데이트 RomFS 추출: `python tools/extract/romfs.py --dir <NSP 폴더> --keys <prod.keys> --update`
+2. 한국어 모드 만들기: `python tools/ios/korean_pack.py` → `build/SMO-korean.zip`
+3. 아이폰 파일 앱에서 zip을 Odyssey 폴더에 풀기 (`Odyssey/mods/korean/romfs/LocalizedData/KRko`가 생기면 됨)
+4. 아이폰 언어가 한국어면 자동으로 한국어, 아니면 `config/env.txt`에 `SMO_LANGUAGE=ko`
+
+zip은 게임 데이터라 PC와 아이폰에만 두고 어디에도 올리지 마세요.

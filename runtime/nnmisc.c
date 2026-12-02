@@ -536,6 +536,26 @@ static uint64_t desired_language(void) {
             for (size_t i = 0; i < sizeof supported / sizeof supported[0]; i++) if (!plat_stricmp(two, supported[i])) strcpy(pick, supported[i]);
         }
     }
+    /* iOS port: Korean when a mod brings its files (tools/ios/korean_pack.py: the KRko files of your update 1.1.0 or later in
+     * <data>/mods/<name>/romfs/LocalizedData/KRko). The code of 1.0.0 has Korean in its language list already (al's
+     * alLanguage ends with KRko, CNzh, TWzh); only the files were missing. */
+    if (!plat_strnicmp(name, "ko", 2)) {
+        char base[PLAT_MAX_PATH], probe[PLAT_MAX_PATH];
+        snprintf(base, sizeof base, "%s/mods", plat_data_root());
+        plat_dir *d = plat_dir_open(base);
+        const char *dn; int isdir; int64_t sz;
+        int found = 0;
+        while (d && !found && plat_dir_next(d, &dn, &isdir, &sz)) {
+            if (!isdir || dn[0] == '.') continue;
+            snprintf(probe, sizeof probe, "%s/%s/romfs/LocalizedData/KRko", base, dn);
+            plat_dir *k = plat_dir_open(probe);
+            if (!k) { snprintf(probe, sizeof probe, "%s/%s/LocalizedData/KRko", base, dn); k = plat_dir_open(probe); }
+            if (k) { plat_dir_close(k); found = 1; }
+        }
+        if (d) plat_dir_close(d);
+        if (found) strcpy(pick, "ko");
+        else printf("nn::oe::GetDesiredLanguage: Korean needs its files (update 1.1.0 or later, tools/ios/korean_pack.py -> Odyssey/mods/korean): not found, English instead\n");
+    }
     uint64_t v = 0;
     memcpy(&v, pick, strlen(pick));
     printf("nn::oe::GetDesiredLanguage: system language \"%s\" -> \"%s\"\n", name, pick);
