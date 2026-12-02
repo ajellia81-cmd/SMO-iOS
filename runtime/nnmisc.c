@@ -500,6 +500,7 @@ static void settings_CodeEqualsLanguage(Ctx *c) {         /* operator==(const La
  * es, es-419, zh-Hans, zh-Hant, ko, nl, ru; anything else gives en-US (NOT VERIFIED: the console decides from the
  * supported-language mask of the application's control data, which was not read here).
  * SMO_LANGUAGE=<code> overrides (for example SMO_LANGUAGE=en-US). */
+static int g_korean;                                  /* Korean chosen and its files found (a mod) */
 static uint64_t desired_language(void) {
     static uint64_t cached;
     /* iOS port: no "ko". Korean came with update 1.1.0 (Nintendo's update history: "Added Korean language support"); game
@@ -553,7 +554,7 @@ static uint64_t desired_language(void) {
             if (k) { plat_dir_close(k); found = 1; }
         }
         if (d) plat_dir_close(d);
-        if (found) strcpy(pick, "ko");
+        if (found) { strcpy(pick, "ko"); g_korean = 1; }
         else printf("nn::oe::GetDesiredLanguage: Korean needs its files (update 1.1.0 or later, tools/ios/korean_pack.py -> Odyssey/mods/korean): not found, English instead\n");
     }
     uint64_t v = 0;
@@ -1030,4 +1031,22 @@ void register_misc_imports(void) {
     dump_unregistered();
     (void)ret1;
     if (SMO_UNPORTED && getenv("SMO_MISC_SELFTEST")) misc_selftest();
+}
+
+/* const char *GameDataHolder::getLanguage() const [main 0x52f6c4] (OdysseyDecomp: GameDataHolder.cpp): the language the save
+ * keeps. A save made in English keeps "USen", and 1.0.0's language menu has no Korean (it came with 1.1.0), so with the
+ * Korean files in place the game still came up in English (2026-12-02). With Korean on, the kept language is made KRko
+ * where the game holds it (its own string buffer); with Korean off (the mod removed) a kept KRko becomes USen again, so a
+ * save never asks for files that are not there. */
+void __real_f_400052f6c4(Ctx *c);
+void __wrap_f_400052f6c4(Ctx *c) {
+    __real_f_400052f6c4(c);
+    char *s = (char *)(uintptr_t)c->x[0];
+    if (!s) return;
+    (void)desired_language();
+    const char *want = g_korean ? "KRko" : (!strcmp(s, "KRko") ? "USen" : NULL);
+    if (!want || !strcmp(s, want)) return;
+    static int logged;
+    if (logged < 4) { logged++; printf("nnmisc: the save's language \"%s\" -> \"%s\"%s\n", s, want, g_korean ? " (Korean files found)" : " (no Korean files)"); fflush(stdout); }
+    memcpy(s, want, 5);
 }

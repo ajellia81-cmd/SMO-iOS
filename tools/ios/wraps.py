@@ -22,7 +22,7 @@ import target as T  # noqa: E402
 # tools/android/build_runtime.py's -Wl,--wrap list (android layout, GUEST_BASE 0x40_0000_0000)
 ANDROID_WRAPS = ['f_400072e61c', 'f_4000731fdc', 'f_4000a58394', 'f_4000a2bc4c', 'f_400094ecc0', 'f_40008bcc3c', 'f_4000a57f58',
                  'f_4000a02adc', 'f_4000a80000', 'f_4000793860', 'f_40009d35b8', 'f_40009cf324', 'f_4000afeca0', 'f_4000a2b794',
-                 'f_4000a2b81c', 'f_4000a2b8e0', 'f_40004ccaf8', 'f_400041dd34', 'f_4000b0a35c', 'f_4000b0a798', 'f_4000b14150', 'f_4000b14ab4', 'f_4000a80160']
+                 'f_4000a2b81c', 'f_4000a2b8e0', 'f_40004ccaf8', 'f_400041dd34', 'f_4000b0a35c', 'f_4000b0a798', 'f_4000b14150', 'f_4000b14ab4', 'f_4000a80160', 'f_400052f6c4']
 
 
 def names():
