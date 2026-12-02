@@ -115,7 +115,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     _stack = [UIStackView new];
     _stack.axis = UILayoutConstraintAxisVertical; _stack.spacing = 4;
     [_scroll addSubview:_stack];
-    _restartNote = [self label:@"One or more changed options need the game started again: Restart closes the app, then open it again."
+    _restartNote = [self label:@"One or more changed options need the game started again: iOS cannot restart an app, so "Close to apply" closes it (after the save); open it again from LiveContainer."
                           size:13 bold:YES color:[UIColor colorWithRed:0.96 green:0.65 blue:0.14 alpha:1]];
     _restartNote.numberOfLines = 0;
     UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[head, _scroll, _restartNote]];

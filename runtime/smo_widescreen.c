@@ -97,9 +97,10 @@ static float absf_(float v) { return v < 0 ? -v : v; }
  *   WIDTH   only its width grows by 1/k: a capture of the widened view (PicCaptureUse in the pause menu: the picture in it is
  *           the squeezed 3D view, so stretched back it is right) and a band across the screen (PicBase, PicBaseB / T, the
  *           gradient under the button guide: a taller band would change the HUD);
- *   UNIFORM width and height grow by 1/k ("cover": it overflows above and below, nothing in it changes shape): the rest, as
- *           the fades (PicFade), the backgrounds made of pictures (PicBG, PicBG00 / 01: stretched they were distorted) and
- *           shapes that are not 16:9 (PicWipe, the round wipe of a scene change: widened alone it became an ellipse);
+ *           and a 16:9 pane (the fades, PicFade; the backgrounds PicBG00 / 01; panes that copy the frame buffer under them):
+ *           widened it is exactly the frame buffer;
+ *   UNIFORM width and height grow by 1/k (it overflows above and below, its shape stays): shapes that are not 16:9 or a
+ *           band (PicWipe, the round wipe of a scene change: widened alone it became an ellipse; PicBG 1400 x 560);
  *   NONE    a pane with a movie (kept 16:9: covering would cut its top and bottom) and a capture of a 16:9 scene. */
 enum { FULL_NONE, FULL_WIDTH, FULL_UNIFORM };
 static void pane_name(uint64_t pane, char *name, int n) {
@@ -131,7 +132,10 @@ static int full_mode(uint64_t pane, float *kout) {
     if (strstr(name, "Movie")) mode = FULL_NONE;
     else if (!strncmp(name, "PicCapture", 10)) mode = smo_capture_was_wide() ? FULL_WIDTH : FULL_NONE;
     else if (eh < ew * (9.0f / 16.0f) * 0.5f) mode = FULL_WIDTH;     /* a band */
-    else mode = FULL_UNIFORM;
+    else if (ew / eh > 1.6f && ew / eh < 2.0f) mode = FULL_WIDTH;     /* 16:9: exactly the frame buffer once widened. Grown on both
+        sides it reached past the buffer's top and bottom, and a pane that shows a copy of the frame buffer under it (the save
+        menu's confirmation, 2026-12-02: the files showed through it; right with widescreen off) lost what it copies */
+    else mode = FULL_UNIFORM;                                          /* other shapes (the round wipe) keep their shape */
     static uint64_t seen[48];
     static int nseen;
     uint64_t hsh = 1469598103934665603ull;
