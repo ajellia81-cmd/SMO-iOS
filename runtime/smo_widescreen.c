@@ -93,10 +93,24 @@ static float pane_f(uint64_t a) { uint32_t u = rd32(a); float f; memcpy(&f, &u, 
 static void pane_setf(uint64_t a, float f) { uint32_t u; memcpy(&u, &f, 4); wr32(a, u); }
 int smo_capture_was_wide(void);                /* smo_capture.c */
 static float absf_(float v) { return v < 0 ? -v : v; }
-static float full_k(uint64_t pane) {                 /* the width factor for a full-screen pane of a squeezed layout, else 0 */
-    if (!ws_on() || !g_ws_active) return 0.0f;
+/* How a full-screen pane of a squeezed layout is made to cover the window (audit of 2026-12-02, the panes the logs named):
+ *   WIDTH   only its width grows by 1/k: a capture of the widened view (PicCaptureUse in the pause menu: the picture in it is
+ *           the squeezed 3D view, so stretched back it is right) and a band across the screen (PicBase, PicBaseB / T, the
+ *           gradient under the button guide: a taller band would change the HUD);
+ *   UNIFORM width and height grow by 1/k ("cover": it overflows above and below, nothing in it changes shape): the rest, as
+ *           the fades (PicFade), the backgrounds made of pictures (PicBG, PicBG00 / 01: stretched they were distorted) and
+ *           shapes that are not 16:9 (PicWipe, the round wipe of a scene change: widened alone it became an ellipse);
+ *   NONE    a pane with a movie (kept 16:9: covering would cut its top and bottom) and a capture of a 16:9 scene. */
+enum { FULL_NONE, FULL_WIDTH, FULL_UNIFORM };
+static void pane_name(uint64_t pane, char *name, int n) {
+    int i;
+    for (i = 0; i < n - 1; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
+    name[i < n - 1 ? i : n - 1] = 0;
+}
+static int full_mode(uint64_t pane, float *kout) {
+    if (!ws_on() || !g_ws_active) return FULL_NONE;
     float a = ws_aspect();
-    if (a <= 0.0f) return 0.0f;
+    if (a <= 0.0f) return FULL_NONE;
     float w = pane_f(pane + 0x50), h = pane_f(pane + 0x54);
     /* its size on the screen: by its global matrix (mMtx at 0x70, the last calculation's: the parents' scales too; a pane
      * made small and scaled up by its parent covers the screen as well), at least by its own scale */
@@ -109,48 +123,54 @@ static float full_k(uint64_t pane) {                 /* the width factor for a f
     float ew = w * gx, eh = h * gy;
     /* any height: a band across the whole width (the dark gradient under a stage's button guide, 2026-12-02 screenshot: the
      * seam only in the lower part of the screen) has to reach the window's edges as well */
-    if (!(ew >= 1270.0f && eh >= 4.0f && ew < 20000.0f)) return 0.0f;
+    if (!(ew >= 1270.0f && eh >= 4.0f && ew < 20000.0f)) return FULL_NONE;
     float k = (16.0f / 9.0f) / a;
-    char name[26]; int i;
-    for (i = 0; i < 25; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
-    name[i < 25 ? i : 25] = 0;
-    /* a screen capture taken in a 16:9 scene (the mode menu before the opening) is a 16:9 picture: widened it was stretched */
-    if (!strncmp(name, "PicCapture", 10) && !smo_capture_was_wide()) return 0.0f;
-    static uint64_t seen[32];
+    char name[26];
+    pane_name(pane, name, sizeof name);
+    int mode;
+    if (strstr(name, "Movie")) mode = FULL_NONE;
+    else if (!strncmp(name, "PicCapture", 10)) mode = smo_capture_was_wide() ? FULL_WIDTH : FULL_NONE;
+    else if (eh < ew * (9.0f / 16.0f) * 0.5f) mode = FULL_WIDTH;     /* a band */
+    else mode = FULL_UNIFORM;
+    static uint64_t seen[48];
     static int nseen;
     uint64_t hsh = 1469598103934665603ull;
-    for (i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
+    for (int i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
     int known = 0;
-    for (i = 0; i < nseen; i++) known |= seen[i] == hsh;
-    if (!known && nseen < 32) {
+    for (int i = 0; i < nseen; i++) known |= seen[i] == hsh;
+    if (!known && nseen < 48) {
         seen[nseen++] = hsh;
-        printf("smo_widescreen: full-screen pane \"%s\" (size %.0f x %.0f, on the screen %.0f x %.0f) widened by %.3f\n", name, w, h, ew, eh, 1.0f / k);
+        printf("smo_widescreen: full-screen pane \"%s\" (size %.0f x %.0f, on the screen %.0f x %.0f): %s by %.3f\n", name, w, h, ew, eh,
+               mode == FULL_WIDTH ? "widened" : mode == FULL_UNIFORM ? "enlarged (both sides)" : "kept", 1.0f / k);
         fflush(stdout);
     }
-    return k;
+    *kout = k;
+    return mode;
 }
 static void widened_call(Ctx *c, void (*real)(Ctx *)) {
     uint64_t pane = c->x[0];
-    float k = full_k(pane);
-    if (k <= 0.0f) { real(c); return; }
-    float w = pane_f(pane + 0x50);
+    float k = 0.0f;
+    int mode = full_mode(pane, &k);
+    if (mode == FULL_NONE || k <= 0.0f) { real(c); return; }
+    float w = pane_f(pane + 0x50), h = pane_f(pane + 0x54);
     pane_setf(pane + 0x50, w / k);
+    if (mode == FULL_UNIFORM) pane_setf(pane + 0x54, h / k);
     real(c);
     pane_setf(pane + 0x50, w);
+    if (mode == FULL_UNIFORM) pane_setf(pane + 0x54, h);
 }
 void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /* nn::ui2d::Picture::Calculate(this, DrawInfo &, CalculateContext &, bool) */
 /* A screen capture taken in a 16:9 scene and shown in a widened one: after New game the mode menu is captured at the press
  * and on the Switch the picture shown while the opening loads is black under "In the skies above Peach's castle..." (the
  * menu has faded out by then; a recording of the console, 2026-12-02). Here the capture held the menu at the press, so the
  * menu stayed behind the text for the whole load. Such a capture is not drawn: what is under it is the cleared frame. */
-static int capture_hidden(uint64_t pane) {
-    if (!g_ws_active || smo_capture_was_wide()) return 0;
-    char name[12]; int i;
-    for (i = 0; i < 11; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
-    name[i < 11 ? i : 11] = 0;
+static int capture_hidden(uint64_t pane) {         /* also the other way: a capture of a widened scene (a squeezed picture) shown in a 16:9 one, as on the way back to the title */
+    if (!ws_on() || !!g_ws_active == !!smo_capture_was_wide()) return 0;
+    char name[12];
+    pane_name(pane, name, sizeof name);
     if (strncmp(name, "PicCapture", 10)) return 0;
     static int logged;
-    if (!logged) { logged = 1; printf("smo_widescreen: a capture of a 16:9 scene is not drawn in the widened scene after it (the opening's load shows black, as on the console)\n"); fflush(stdout); }
+    if (logged < 2) { logged++; printf("smo_widescreen: a capture of a %s scene is not drawn in the %s scene after it (black, as on the console after a fade)\n", g_ws_active ? "16:9" : "widened", g_ws_active ? "widened" : "16:9"); fflush(stdout); }
     return 1;
 }
 void __wrap_f_4000b0a798(Ctx *c) { if (capture_hidden(c->x[0])) return; widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */

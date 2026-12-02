@@ -92,9 +92,9 @@ void __wrap_f_4000793860(Ctx *c) {                   /* (ctx, const TextureSampl
  * drawn once the scene is widened: the frame under it is the cleared black. Captures of a widened scene (the pause menu,
  * the covers of the stage's own cutscenes) are drawn as before. */
 void __wrap_f_4000a80160(Ctx *c) {
-    if (!g_capture_wide && smo_widescreen_active()) {
+    if (!!g_capture_wide != !!smo_widescreen_active()) {      /* both ways: a widened scene's capture (a squeezed picture) is not drawn over a 16:9 one either */
         static int logged;
-        if (!logged) { logged = 1; printf("smo_capture: the capture of a 16:9 scene is not drawn over the widened scene after it (black, as on the console)\n"); fflush(stdout); }
+        if (logged < 2) { logged++; printf("smo_capture: the capture of a %s scene is not drawn over the %s scene after it (black, as on the console)\n", g_capture_wide ? "widened" : "16:9", g_capture_wide ? "16:9" : "widened"); fflush(stdout); }
         return;
     }
     __real_f_4000a80160(c);
