@@ -139,6 +139,20 @@ static void widened_call(Ctx *c, void (*real)(Ctx *)) {
     pane_setf(pane + 0x50, w);
 }
 void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /* nn::ui2d::Picture::Calculate(this, DrawInfo &, CalculateContext &, bool) */
-void __wrap_f_4000b0a798(Ctx *c) { widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */
+/* A screen capture taken in a 16:9 scene and shown in a widened one: after New game the mode menu is captured at the press
+ * and on the Switch the picture shown while the opening loads is black under "In the skies above Peach's castle..." (the
+ * menu has faded out by then; a recording of the console, 2026-12-02). Here the capture held the menu at the press, so the
+ * menu stayed behind the text for the whole load. Such a capture is not drawn: what is under it is the cleared frame. */
+static int capture_hidden(uint64_t pane) {
+    if (!g_ws_active || smo_capture_was_wide()) return 0;
+    char name[12]; int i;
+    for (i = 0; i < 11; i++) { uint64_t q = pane + 0xb8 + i; name[i] = (char)(rd32(q & ~3ull) >> ((q & 3) * 8)); if (!name[i]) break; }
+    name[i < 11 ? i : 11] = 0;
+    if (strncmp(name, "PicCapture", 10)) return 0;
+    static int logged;
+    if (!logged) { logged = 1; printf("smo_widescreen: a capture of a 16:9 scene is not drawn in the widened scene after it (the opening's load shows black, as on the console)\n"); fflush(stdout); }
+    return 1;
+}
+void __wrap_f_4000b0a798(Ctx *c) { if (capture_hidden(c->x[0])) return; widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */
 void __wrap_f_4000b14150(Ctx *c) { widened_call(c, __real_f_4000b14150); }     /* nn::ui2d::Window::Calculate: a full-screen window pane (a frame or a backdrop) as a picture */
 void __wrap_f_4000b14ab4(Ctx *c) { widened_call(c, __real_f_4000b14ab4); }     /* nn::ui2d::Window::DrawSelf */
