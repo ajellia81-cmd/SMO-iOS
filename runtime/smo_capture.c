@@ -17,6 +17,7 @@
 void __real_f_4000a80000(Ctx *c);
 void __real_f_4000793860(Ctx *c);
 void __real_f_40009d35b8(Ctx *c);
+void __real_f_4000a80160(Ctx *c);
 void smo_frame_draw_after_step(void);
 int smo_widescreen_active(void);
 static int g_capture_wide = 1;           /* the last capture was asked for in a widened scene (smo_widescreen.c keeps it 16:9 if not) */
@@ -82,4 +83,19 @@ void __wrap_f_4000793860(Ctx *c) {                   /* (ctx, const TextureSampl
         }
     }
     __real_f_4000793860(c);
+}
+
+/* al::ScreenCapture::drawCaptureImage [main 0xa80160] (const ScreenCapture *, agl::DrawContext *, const agl::RenderBuffer *):
+ * HakoniwaSequence draws the capture over the frame while its cover is on. After New game the capture holds the mode menu
+ * at the press (a 16:9 scene) and was drawn under "In the skies above Peach's castle..." for the whole load of the opening;
+ * on the console that time is black (a recording of the Switch, 2026-12-02). A capture asked for in a 16:9 scene is not
+ * drawn once the scene is widened: the frame under it is the cleared black. Captures of a widened scene (the pause menu,
+ * the covers of the stage's own cutscenes) are drawn as before. */
+void __wrap_f_4000a80160(Ctx *c) {
+    if (!g_capture_wide && smo_widescreen_active()) {
+        static int logged;
+        if (!logged) { logged = 1; printf("smo_capture: the capture of a 16:9 scene is not drawn over the widened scene after it (black, as on the console)\n"); fflush(stdout); }
+        return;
+    }
+    __real_f_4000a80160(c);
 }
