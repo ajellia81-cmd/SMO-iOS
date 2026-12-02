@@ -169,7 +169,7 @@ void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /
  * menu has faded out by then; a recording of the console, 2026-12-02). Here the capture held the menu at the press, so the
  * menu stayed behind the text for the whole load. Such a capture is not drawn: what is under it is the cleared frame. */
 static int capture_hidden(uint64_t pane) {         /* also the other way: a capture of a widened scene (a squeezed picture) shown in a 16:9 one, as on the way back to the title */
-    if (!ws_on() || !!g_ws_active == !!smo_capture_was_wide()) return 0;
+    if (!ws_on() || !g_ws_active || smo_capture_was_wide()) return 0;    /* only a 16:9 capture in a widened scene (the other way hid the title's save-menu backdrop, 2026-12-02) */
     char name[12];
     pane_name(pane, name, sizeof name);
     if (strncmp(name, "PicCapture", 10)) return 0;
