@@ -10,8 +10,8 @@ brings these files (runtime/nnmisc.c).
 First extract your update's RomFS with the existing tool (its NSP, [0100000000010800] in its name, next to the base's):
     python tools/extract/romfs.py --dir <folder with the NSPs> --keys <prod.keys> --update
 That writes build/<version>/romfs and build/<version>/romfs_changes.txt. This script takes from it:
-  - every ADDED file whose path has KRko (the Korean messages, layouts and fonts),
-  - every ADDED or CHANGED file whose path names a font (Font in its path), the Korean glyphs may live in shared fonts,
+  - every file under LocalizedData/KRko (the Korean messages and the Korean font, LayoutData/FontData.szs: each language
+    has its own),
 and nothing else: the rest of the game stays 1.0.0's. It writes a zip holding mods/korean/romfs/<path>; unzip it into
 the Odyssey folder on the iPhone (Files app), so that Odyssey/mods/korean/romfs/LocalizedData/KRko exists.
 
@@ -46,9 +46,10 @@ def main():
                 continue
             kind, size, _, path = line.rstrip('\n').split('\t', 3)
             p = path.replace('\\', '/').lstrip('/')
-            korean = kind == 'added' and 'KRko' in p
-            font = kind in ('added', 'changed') and 'font' in p.lower()
-            if korean or font:
+            # only the KRko folder: the fonts are per language (LocalizedData/<lang>/LayoutData/FontData.szs, so Korean's own
+            # font is there too) and the other languages keep 1.0.0's files. By path, not by kind: without the base's RomFS
+            # extracted (build/romfs) every file of the update is listed as added.
+            if '/KRko/' in '/' + p:
                 picked.append((kind, int(size), p))
     if not any('KRko' in p for _, _, p in picked):
         sys.exit('korean_pack: update %s adds no KRko files: Korean came with 1.1.0, use that update or a later one' % ver)
