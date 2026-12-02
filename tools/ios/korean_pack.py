@@ -49,7 +49,10 @@ def main():
             # only the KRko folder: the fonts are per language (LocalizedData/<lang>/LayoutData/FontData.szs, so Korean's own
             # font is there too) and the other languages keep 1.0.0's files. By path, not by kind: without the base's RomFS
             # extracted (build/romfs) every file of the update is listed as added.
-            if '/KRko/' in '/' + p:
+            # and the message project shared by every language (LocalizedData/Common/ProjectData.szs: the tag groups,
+            # styles and attributes the messages refer to by number). 1.0.0's crashed reading 1.3.0's Korean messages
+            # (2026-12-02: SIGSEGV right after ProjectData.szs was read): the Korean messages need their own version's.
+            if '/KRko/' in '/' + p or p == 'LocalizedData/Common/ProjectData.szs':
                 picked.append((kind, int(size), p))
     if not any('KRko' in p for _, _, p in picked):
         sys.exit('korean_pack: update %s adds no KRko files: Korean came with 1.1.0, use that update or a later one' % ver)
