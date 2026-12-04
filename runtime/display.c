@@ -414,7 +414,7 @@ static void frame_queued(void) {
     g_latch = at;
     if (iv && pace_free()) {                                       /* by time: 1/60 s (times the interval) after the last, not before now */
         int cap = gfx_options()->fps30 ? 0 : gfx_options()->fps_cap;
-        if (gfx_framegen_on()) cap = 30;          /* 0.3.12: frame generation, a real and a made frame by turns at 60 Hz: the game goes at 30 (with the FPS limit at 60 it drew 60 a second, 1 logic step each, and half of them never reached the screen) */
+        if (gfx_framegen_half()) cap = 30;          /* 0.3.12: frame generation, a real and a made frame by turns at 60 Hz: the game goes at 30 (with the FPS limit at 60 it drew 60 a second, 1 logic step each, and half of them never reached the screen) */
         int64_t next = g_free_at + (int64_t)(cap ? (double)g_freq.QuadPart / (double)cap : (double)g_freq.QuadPart * (double)iv / g_rate);
         g_free_at = next > now.QuadPart ? next : now.QuadPart;
     }

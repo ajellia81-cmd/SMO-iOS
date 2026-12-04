@@ -6387,7 +6387,7 @@ static void ov_text_fill(OvBlock *ob, int fps_on) {
     memcpy(ob->font, last.font, sizeof ob->font); memcpy(ob->tline, last.tline, sizeof ob->tline); memcpy(ob->tcnt, last.tcnt, sizeof ob->tcnt);
     memcpy(ob->tcol, last.tcol, sizeof ob->tcol); memcpy(ob->tinfo, last.tinfo, sizeof ob->tinfo); memcpy(ob->ginfo, last.ginfo, sizeof ob->ginfo);
     if (last.ginfo[0] > 0.5f) {                      /* every frame: the last 48 frame times over the target frame time, oldest on the left */
-        float tg = fg_on() || o->fps30 ? 33.333f : o->fps_cap ? 1000.0f / (float)o->fps_cap : 16.667f;
+        float tg = gfx_framegen_half() || o->fps30 ? 33.333f : o->fps_cap ? 1000.0f / (float)o->fps_cap : 16.667f;
         for (int i = 0; i < 48; i++) {
             int back = 47 - i;
             ob->gft[i] = back < g_ft_n ? g_ft[(g_ft_pos - 1 - back + FT_N * 2) % FT_N] / tg : 0.0f;

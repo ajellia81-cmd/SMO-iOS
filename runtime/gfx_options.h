@@ -42,5 +42,6 @@ const GfxOptions *gfx_options(void);      /* any thread; read once (the file is 
 void gfx_options_reload_live(void);   /* the in-game menu: re-reads the keys that take effect at once (gfx_options.c) */
 int gfx_framegen_on(void);            /* 0.3.12: frame generation wanted now (SMO_VK_FRAMEGEN=0/1, else frame_generation; auto: what fg_auto_tick decided); any thread */
 void gfx_framegen_auto_set(int on);   /* 0.3.22: frame_generation = auto: the render thread's decision (nvn_vk_motion.c fg_auto_tick) */
+int gfx_framegen_half(void);          /* frame generation runs the game at 30 (not at 120 Hz on iOS) */
 int gfx_framegen_fast(void);          /* 0.3.22: frame_generation_quality = fast (SMO_VK_FG_FAST=0/1 wins) */
 #endif

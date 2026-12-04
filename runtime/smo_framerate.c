@@ -54,7 +54,7 @@ volatile int smo_frame_steps = 1;
 static int steady_on(void) {
     if (g_steady_env == -2) { const char *e = getenv("SMO_STEADY"); g_steady_env = e ? atoi(e) != 0 : -1; }
     if (g_steady_env >= 0) return g_steady_env;
-    if (gfx_framegen_on()) return 1;               /* 0.3.12: frame generation runs the game at 30 (display.c): it keeps its speed */
+    if (gfx_framegen_half()) return 1;               /* 0.3.12: frame generation runs the game at 30 (display.c): it keeps its speed */
     return gfx_options()->steady;
 }
 

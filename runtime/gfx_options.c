@@ -353,6 +353,16 @@ int gfx_framegen_on(void) {
     int m = gfx_options()->framegen;
     return m == 2 ? __atomic_load_n(&g_fg_auto_on, __ATOMIC_RELAXED) : m != 0;
 }
+/* frame generation halves the game's frame rate (a real and a made frame by turns on a 60 Hz display): not on iOS while the panel
+ * runs at 120 Hz (runtime/ios/ios_app.m), where both fit in each 1/60 s and the game keeps 60 real frames (2026-12-04) */
+int gfx_framegen_half(void) {
+    if (!gfx_framegen_on()) return 0;
+#ifdef SMO_IOS
+    extern int ios_display_hz(void);
+    if (ios_display_hz() >= 90) return 0;
+#endif
+    return 1;
+}
 int gfx_framegen_fast(void) {
     static int env = -2;
     if (env == -2) { const char *e = getenv("SMO_VK_FG_FAST"); env = e ? atoi(e) != 0 : -1; }
