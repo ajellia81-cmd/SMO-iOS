@@ -115,7 +115,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     _stack = [UIStackView new];
     _stack.axis = UILayoutConstraintAxisVertical; _stack.spacing = 4;
     [_scroll addSubview:_stack];
-    _restartNote = [self label:@"One or more changed options need the game started again: iOS cannot restart an app, so \"Close to apply\" closes it (after the save); open it again from LiveContainer."
+    _restartNote = [self label:@"One or more changed options need the game started again: iOS cannot restart an app: Exit (after the save) and open it again from LiveContainer."
                           size:13 bold:YES color:[UIColor colorWithRed:0.96 green:0.65 blue:0.14 alpha:1]];
     _restartNote.numberOfLines = 0;
     UIStackView *col = [[UIStackView alloc] initWithArrangedSubviews:@[head, _scroll, _restartNote]];
@@ -169,31 +169,19 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     NSString *up = ini_get(&g_gfx, "upscaling", "bilinear").lowercaseString;
     __weak RecompMenu *me = self;
     [_rows addObject:[self button:@"Resume" action:^(MenuRow *r) { (void)r; ios_menu_toggle(); }]];
-    [_rows addObject:[self button:@"Close to apply" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
-    [_rows addObject:[self button:@"Exit" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:NO]; }]; }]];
+    [_rows addObject:[self button:@"Exit" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
     [_rows addObject:[self header:@"Graphics"]];
-    [_rows addObject:[self choice:0 key:"console_mode" label:@"Console mode" vals:@[@"docked", @"handheld"] names:@[@"Docked", @"Handheld"] def:@"docked" picture:NO restart:YES]];
     [_rows addObject:[self toggle:0 key:"widescreen" label:@"Widescreen (fills the screen)" def:@"on" picture:NO restart:YES]];
-    [_rows addObject:[self choice:0 key:"resolution_scale" label:@"Resolution" vals:@[@"screen", @"auto", @"1.00", @"0.75", @"0.50"]
-                            names:@[@"Screen", @"Console", @"1x", @"0.75x", @"0.5x"] def:@"screen" picture:NO restart:YES]];
-    [_rows addObject:[self note:@"Screen: the phone's own height (1320 lines on an iPhone 18 Pro Max), 1:1 with its pixels. Console: 1080p docked, 720p handheld. Lower it if the game cannot hold its frame rate."]];
-    [_rows addObject:[self choice:0 key:"upscaling" label:@"Upscaler" vals:@[@"bilinear", @"bicubic", @"fsr", @"gsr"] names:@[@"Bilinear", @"Bicubic", @"FSR 1", @"GSR"] def:@"bilinear" picture:YES restart:NO]];
-    if ([up isEqualToString:@"fsr"]) [_rows addObject:[self slider:0 key:"fsr_sharpness" label:@"FSR sharpness" lo:0 hi:100 step:5 def:@"90" unit:@"%" mul:1 picture:YES restart:NO]];
-    else if ([up isEqualToString:@"gsr"]) [_rows addObject:[self slider:0 key:"gsr_sharpness" label:@"GSR sharpness" lo:0 hi:100 step:5 def:@"50" unit:@"%" mul:1 picture:YES restart:NO]];
-    else [_rows addObject:[self slider:0 key:"sharpening" label:@"Sharpening" lo:0 hi:100 step:5 def:@"75" unit:@"%" mul:1 picture:YES restart:NO]];
-    [_rows addObject:[self choice:0 key:"anti_aliasing" label:@"Anti-aliasing" vals:@[@"off", @"fxaa"] names:@[@"Off", @"FXAA"] def:@"fxaa" picture:YES restart:NO]];
+    [_rows addObject:[self slider:0 key:"sharpening" label:@"Sharpening" lo:0 hi:100 step:5 def:@"0" unit:@"%" mul:1 picture:YES restart:NO]];
+    [_rows addObject:[self choice:0 key:"anti_aliasing" label:@"Anti-aliasing" vals:@[@"off", @"fxaa"] names:@[@"Off", @"FXAA"] def:@"off" picture:YES restart:NO]];
     [_rows addObject:[self choice:0 key:"anisotropic_filtering" label:@"Anisotropic filtering" vals:@[@"game", @"2", @"4", @"8", @"16"] names:@[@"Game", @"2x", @"4x", @"8x", @"16x"] def:@"game" picture:NO restart:YES]];
-    [_rows addObject:[self toggle:0 key:"steady_speed" label:@"Steady game speed" def:@"off" picture:YES restart:NO]];
-    [_rows addObject:[self note:@"Keeps the game at normal speed when fps is below 60. Turn it on if you limit fps below 60."]];
-    [_rows addObject:[self slider:0 key:"fps_cap" label:@"FPS limit" lo:20 hi:60 step:5 def:@"60" unit:@"" mul:1 picture:YES restart:NO]];
-    [_rows addObject:[self choice:0 key:"frame_generation" label:@"Frame generation" vals:@[@"off", @"on", @"auto"] names:@[@"Off", @"On", @"Auto"] def:@"off" picture:YES restart:NO]];
+    [_rows addObject:[self choice:0 key:"frame_generation" label:@"Frame generation (120 Hz)" vals:@[@"on", @"off"] names:@[@"On", @"Off"] def:@"on" picture:YES restart:NO]];
     [_rows addObject:[self choice:0 key:"frame_generation_quality" label:@"Frame generation quality" vals:@[@"high", @"fast"] names:@[@"High", @"Fast"] def:@"high" picture:YES restart:NO]];
-    [_rows addObject:[self note:@"On: the screen runs at 120 Hz with a made frame after each of the 60 real ones. Auto: on only while the game cannot hold 60."]];
+    [_rows addObject:[self note:@"On: the screen runs at 120 Hz, a made frame after each of the game\u2019s 60. Off: 60 Hz."]];
     [_rows addObject:[self header:@"Performance overlay"]];
     struct { const char *k; NSString *l; const char *d; } ov[] = {
-        {"fps_counter", @"FPS", "on"}, {"fps_average", @"Average FPS", "off"}, {"fps_low", @"1% low", "off"}, {"frame_time", @"Frame time", "off"},
-        {"overlay_gpu", @"GPU time", "off"}, {"overlay_battery", @"Battery", "off"}, {"overlay_ram", @"Memory", "off"},
-        {"overlay_thermal", @"Throttle dot", "off"}, {"overlay_graph", @"Frame graph", "off"}, {"overlay_driver", @"Graphics driver", "off"}};
+        {"fps_counter", @"FPS", "on"}, {"frame_time", @"Frame time", "off"}, {"overlay_gpu", @"GPU time", "off"},
+        {"overlay_thermal", @"Throttle dot", "off"}, {"overlay_graph", @"Frame graph", "off"}};
     for (size_t i = 0; i < sizeof ov / sizeof ov[0]; i++) [_rows addObject:[self toggle:0 key:ov[i].k label:ov[i].l def:[NSString stringWithUTF8String:ov[i].d] picture:YES restart:NO]];
     [_rows addObject:[self slider:0 key:"fps_size" label:@"Overlay size" lo:50 hi:200 step:10 def:@"100" unit:@"%" mul:1 picture:YES restart:NO]];
     [_rows addObject:[self header:@"Controls"]];
@@ -354,7 +342,7 @@ void ios_menu_toggle(void) {
     if (!k_restart_keys) {
         ini_path(&g_gfx, "graphics.ini");
         ini_path(&g_ctl, "controls.ini");
-        k_restart_keys = @[@"resolution_scale", @"console_mode", @"anisotropic_filtering", @"widescreen"];
+        k_restart_keys = @[@"anisotropic_filtering", @"widescreen"];
         g_started = [NSMutableDictionary dictionary];
         for (NSString *k in k_restart_keys) g_started[k] = ini_get(&g_gfx, k.UTF8String, "");      /* made at the first opening: the values the game started with */
     }

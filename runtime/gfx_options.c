@@ -23,17 +23,20 @@
 #define DEF_VSYNC "on"
 #define DEF_SCALE "screen"
 #define DEF_BOOST "on"
-#define DEF_AA "fxaa"
-#define DEF_SHARPEN "75"
+#define DEF_AA "off"            /* 2026-12-04: the picture as the Switch draws it (no FXAA, no sharpening) */
+#define DEF_SHARPEN "0"
+#define DEF_FG "on"             /* 2026-12-04: 120 Hz (60 real + 60 made frames; nvn_vk_motion.c) */
 #elif defined(__ANDROID__)
 #define DEF_VSYNC "mailbox"
 #define DEF_SCALE "1.00"
+#define DEF_FG "off"
 #define DEF_BOOST "on"
 #define DEF_AA "fxaa"
 #define DEF_SHARPEN "75"
 #else
 #define DEF_VSYNC "clock"
 #define DEF_SCALE "auto"
+#define DEF_FG "off"
 #define DEF_BOOST "auto"
 #define DEF_AA "off"
 #define DEF_SHARPEN "0"
@@ -100,7 +103,7 @@ static const char *const k_default_ini =
 ";   and the moving objects' motion and shown on the next refresh: 30 real frames a second become 60 on a 60 Hz screen. The\r\n"
 ";   game runs at most at half the refresh then, at its full speed (as with steady_speed). It looks smoother but answers like\r\n"
 ";   30. auto: on only while the game cannot hold 60 but a real and a made frame fit, off again when it cannot keep up.\r\n"
-"frame_generation = off\r\n"
+"frame_generation = " DEF_FG "\r\n"
 "; frame_generation_quality = high | fast      fast: made frames follow the camera only (characters move at 30 in them),\r\n"
 ";   for slower GPUs.\r\n"
 "frame_generation_quality = high\r\n"
@@ -270,11 +273,31 @@ static void opt_load(void) {
     o->widescreen = 1;      /* 0.5.5: on by default (smo_widescreen.c); graphics.ini widescreen = off turns it off */
     o->width = 1280; o->height = 720; o->scale = 0.0f; o->window_mode = 3; o->fps_counter = 1; o->dynres = 1; o->boost = 1; o->diag_off = 1; o->fsr_sharp = 0.9f; o->gsr_sharp = 0.5f; o->fps_size = 1.0f;
 #if defined(SMO_IOS)
-    o->present = 1; o->scale = -1.0f; o->boost = 2; o->fxaa = 1; o->sharpen = 0.75f;     /* iOS port: as DEF_* above (vsync = on, resolution_scale = screen) */
+    o->present = 1; o->scale = -1.0f; o->boost = 2; o->fxaa = 0; o->sharpen = 0.0f; o->framegen = 1;     /* iOS port: as DEF_* above (vsync = on, resolution_scale = screen, the Switch's picture, frame generation on) */
 #elif defined(__ANDROID__)
     o->present = 3; o->scale = 1.0f; o->boost = 2; o->fxaa = 1; o->sharpen = 0.75f;      /* as DEF_* above: a file without these keys */
 #endif
     opt_path(o->path);
+#if defined(SMO_IOS)
+    {   /* 2026-12-04, once: the Recomp menu no longer shows console_mode, resolution_scale, upscaling, steady_speed and fps_cap, and
+         * the picture is the Switch's by default (no FXAA, no sharpening) with frame generation at 120 Hz. A graphics.ini written
+         * before gets those values as lines at its end (the last line of a key wins); the menu changes the kept ones again. */
+        char mk[PLAT_MAX_PATH];
+        snprintf(mk, sizeof mk, "%s.defaults_1204", o->path);
+        FILE *m = fopen(mk, "rb"), *g;
+        if (m) fclose(m);
+        else {
+            if ((g = fopen(o->path, "rb")) && (fclose(g), g = fopen(o->path, "ab"))) {      /* a new file gets the defaults anyway */
+                fputs("\r\n; 2026-12-04: the Switch's picture, 120 Hz with frame generation\r\nconsole_mode = docked\r\nresolution_scale = screen\r\n"
+                      "upscaling = bilinear\r\nsteady_speed = off\r\nfps_cap = 60\r\nanti_aliasing = off\r\nsharpening = 0\r\n"
+                      "anisotropic_filtering = game\r\nframe_generation = on\r\nframe_generation_quality = high\r\n", g);
+                fclose(g);
+                printf("graphics options: the Switch's picture and frame generation at 120 Hz written to graphics.ini (once)\n");
+            }
+            if ((m = fopen(mk, "wb"))) fclose(m);
+        }
+    }
+#endif
     FILE *f = fopen(o->path, "rb");
     if (!f) {
         char b[PLAT_MAX_PATH];
