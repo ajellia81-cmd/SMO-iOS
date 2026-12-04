@@ -492,6 +492,15 @@ static void save_bmp_vk(const char *path, VTex *vt);      /* nvn_vk_draw.c, furt
 static int g_fg_on = -1; static float g_fg_t = 0.0f;      /* 0 = one logic step (the default) */
 static int64_t g_fg_tsteps[4];                    /* made frames by the steps of their real frame (1, 2, 3+), for the log */
 static int g_fg_env = -2, g_fg_saved_mode = -1;
+#ifdef SMO_IOS
+/* iOS (2026-12-04): frame generation runs the panel at 120 Hz (runtime/ios/ios_app.m): the made frame is shown one 120 Hz refresh
+ * after the real one, half a logic step later, and the game keeps 60 real frames. ios_display_hz is the rate the panel really runs
+ * at (iOS may keep 60: then as on Android). */
+int ios_display_hz(void); void ios_display_fg(int on);
+static float fg_refresh_steps(void) { int hz = ios_display_hz(); return hz >= 90 ? 60.0f / (float)hz : 1.0f; }
+#else
+static float fg_refresh_steps(void) { return 1.0f; }
+#endif
 /* 0.3.12: the setting, graphics.ini frame_generation (the in-game menu changes it live; SMO_VK_FRAMEGEN=0/1 wins). Checked at
  * each real present (vk_present2, before anything of the frame is presented): on a change the present mode becomes FIFO (each real
  * and made frame one refresh) or goes back to the one chosen at the start, and the swapchain is made again. */
@@ -507,6 +516,9 @@ static void fg_update(void) {
     if (want && g_fg_t > 0) printf("nvn_vk_fg: frame generation on: one frame made after each real frame, %.2f of a frame ahead along the camera motion (FIFO presents)\n", g_fg_t);
     else if (want) printf("nvn_vk_fg: frame generation on: one frame made after each real frame, one logic step ahead along the camera and Mario's motion (FIFO presents)\n");
     else if (!first) printf("nvn_vk_fg: frame generation off\n");
+#ifdef SMO_IOS
+    if (want || !first) ios_display_fg(want);
+#endif
     if (want) { if (V.mode != VK_PRESENT_MODE_FIFO_KHR) { g_fg_saved_mode = V.mode; V.mode = VK_PRESENT_MODE_FIFO_KHR; } }
     else if (g_fg_saved_mode >= 0) { V.mode = g_fg_saved_mode; g_fg_saved_mode = -1; }
     else if (first) return;
@@ -999,7 +1011,7 @@ static int fg_make(VTex *vt, long long frame, const int *crop) {      /* crop: t
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         g_cs_debt = 0;
     }
-    float t = g_fg_t > 0 ? g_fg_t : 1.0f / (float)g_mv_steps;
+    float t = g_fg_t > 0 ? g_fg_t : fg_refresh_steps() / (float)g_mv_steps;      /* one refresh ahead: a step at 60 Hz, half a step at 120 Hz */
     g_fg_tsteps[g_mv_steps < 3 ? g_mv_steps : 3]++;
     if ((g_fg_tsteps[1] + g_fg_tsteps[2] + g_fg_tsteps[3]) % 1800 == 0)
         printf("nvn_vk_fg: made frames by their real frame's logic steps: 1: %lld, 2: %lld, 3: %lld (each one step ahead)\n", (long long)g_fg_tsteps[1], (long long)g_fg_tsteps[2], (long long)g_fg_tsteps[3]);

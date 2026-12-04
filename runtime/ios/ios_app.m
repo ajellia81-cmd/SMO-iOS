@@ -5,8 +5,8 @@
  *   - SCREEN: the whole display at its own pixels (2868 x 1320, SDL_WINDOW_HIGH_PIXEL_DENSITY; SDL's UIKit window is
  *     made high density anyway by tools/ios/patch_sdl_ios.py), landscape only, no status bar, the home indicator dimmed.
  *     The game draws at the screen's shape (widescreen) and height (graphics.ini resolution_scale = screen).
- *   - 60 Hz: the app does not ask for ProMotion's 120 Hz (no CADisableMinimumFrameDurationOnPhone in Info.plist): every
- *     frame of a 60 fps game is one refresh; vsync = on (FIFO) presents at the refresh.
+ *   - 60 Hz: a display link asks for exactly 60: every frame of a 60 fps game is one refresh; vsync = on (FIFO) presents
+ *     at the refresh. With frame generation on it asks for 120 (60 real + 60 made frames; ios_display_fg).
  *   - BACKGROUND: iOS ends an app that uses the GPU in the background. When the app stops being active (control centre,
  *     app switcher, home) the game is held (display_background_hold: no refresh is signalled, so it does not catch up
  *     later), the renderer lets go of the window (android_window_changed(NULL): the GPU's work finished, the swapchain
@@ -188,25 +188,43 @@ static void motion_start(void) {
 }
 static void motion_stop(void) { if (g_motion.deviceMotionActive) [g_motion stopDeviceMotionUpdates]; }
 
-/* ---------------------------------------------------------------- 60 Hz on a ProMotion display
- * Without CADisableMinimumFrameDurationOnPhone in Info.plist iOS keeps this app at 60 Hz. Inside LiveContainer the host
+/* ---------------------------------------------------------------- 60 Hz on a ProMotion display; 120 Hz with frame generation
+ * Without CADisableMinimumFrameDurationOnPhone in Info.plist iOS keeps an app at 60 Hz. Inside LiveContainer the host
  * app's Info.plist counts, which may allow 120 Hz: there a 60 fps game on a 120 Hz FIFO swapchain showed frames for one
  * and three refreshes by turns (the Orta iOS port's finding). A display link asking for exactly 60 tells iOS what rate
- * this app's frames want, so the panel runs at 60 either way. It does nothing else. */
+ * this app's frames want, so the panel runs at 60 either way.
+ * Frame generation (2026-12-04): the renderer presents a real frame and a made one for each 1/60 s of the game, so while it
+ * is on the link asks for 120 (ios_display_fg, from the render thread): each present one 120 Hz refresh, 60 real + 60 made,
+ * the game at its full 60. The link also MEASURES the panel's rate (targetTimestamp - timestamp): if iOS kept 60 (a host
+ * without the Info.plist key) the renderer sees it (ios_display_hz) and makes its frames for 60 Hz as on Android (30 real). */
 @interface SMORate : NSObject
 @end
+static volatile int g_panel_hz = 60;
 @implementation SMORate
-- (void)tick:(CADisplayLink *)l { (void)l; }
+- (void)tick:(CADisplayLink *)l {
+    double d = l.targetTimestamp - l.timestamp;
+    if (d > 0.002 && d < 0.05) { int hz = (int)(1.0 / d + 0.5); if (hz != g_panel_hz) { g_panel_hz = hz; printf("ios: the panel now runs at %d Hz\n", hz); } }
+}
 @end
 static CADisplayLink *g_rate_link;
+static void set_rate(int hz) {
+    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+    else g_rate_link.preferredFramesPerSecond = hz;
+}
 static void ask_60hz(void) {
     static SMORate *target;
     target = [SMORate new];
     g_rate_link = [CADisplayLink displayLinkWithTarget:target selector:@selector(tick:)];
-    if (@available(iOS 15.0, *)) g_rate_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
-    else g_rate_link.preferredFramesPerSecond = 60;
+    set_rate(60);
     [g_rate_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     printf("ios: the display is asked for 60 Hz (maximum %ld Hz)\n", (long)UIScreen.mainScreen.maximumFramesPerSecond);
+}
+int ios_display_hz(void) { return g_panel_hz; }      /* any thread */
+void ios_display_fg(int on) {                         /* any thread: frame generation on -> ask for 120 Hz, off -> 60 */
+    long maxhz = UIScreen.mainScreen.maximumFramesPerSecond;
+    int hz = on && maxhz >= 120 ? 120 : 60;
+    printf("ios: the display is asked for %d Hz (frame generation %s, maximum %ld Hz)\n", hz, on ? "on" : "off", maxhz);
+    dispatch_async(dispatch_get_main_queue(), ^{ if (g_rate_link) set_rate(hz); });
 }
 
 /* ---------------------------------------------------------------- the background */

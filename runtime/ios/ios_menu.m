@@ -188,7 +188,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     [_rows addObject:[self slider:0 key:"fps_cap" label:@"FPS limit" lo:20 hi:60 step:5 def:@"60" unit:@"" mul:1 picture:YES restart:NO]];
     [_rows addObject:[self choice:0 key:"frame_generation" label:@"Frame generation" vals:@[@"off", @"on", @"auto"] names:@[@"Off", @"On", @"Auto"] def:@"off" picture:YES restart:NO]];
     [_rows addObject:[self choice:0 key:"frame_generation_quality" label:@"Frame generation quality" vals:@[@"high", @"fast"] names:@[@"High", @"Fast"] def:@"high" picture:YES restart:NO]];
-    [_rows addObject:[self note:@"Makes one extra frame after each real one: 60 on screen while the game runs at 30. Auto: on only while the game cannot hold 60."]];
+    [_rows addObject:[self note:@"On: the screen runs at 120 Hz with a made frame after each of the 60 real ones. Auto: on only while the game cannot hold 60."]];
     [_rows addObject:[self header:@"Performance overlay"]];
     struct { const char *k; NSString *l; const char *d; } ov[] = {
         {"fps_counter", @"FPS", "on"}, {"fps_average", @"Average FPS", "off"}, {"fps_low", @"1% low", "off"}, {"frame_time", @"Frame time", "off"},
