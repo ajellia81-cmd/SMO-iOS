@@ -284,6 +284,11 @@ static int sdl_button_bit(SDL_GamepadButton b, int labels, SDL_Gamepad *gp) {
     default: return -1;                            /* GUIDE: the Recomp menu (ios_app.m); MISC1 (share): not the game's */
     }
 }
+/* the Recomp menu (ios_menu.m) confirms and goes back with the buttons the game uses for A and B (2026-12-04): 1 A, 2 B, 0 neither */
+int nnpad_ios_menu_role(uint32_t id, int button) {
+    int bit = sdl_button_bit((SDL_GamepadButton)button, g_cfg.layout_labels, SDL_GetGamepadFromID((SDL_JoystickID)id));
+    return bit == B_A ? 1 : bit == B_B ? 2 : 0;
+}
 static float axis(SDL_Gamepad *gp, SDL_GamepadAxis a) { return (float)SDL_GetGamepadAxis(gp, a) / 32767.0f; }
 void ios_pad_poll_main(void) {                      /* main thread */
     int menu = ios_menu_open();

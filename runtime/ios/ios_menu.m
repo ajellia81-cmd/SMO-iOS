@@ -355,16 +355,18 @@ void ios_menu_toggle(void) {
     printf("menu: open (the game is held)\n");
 }
 void ios_menu_nav(int dx, int dy, int ok, int back) { if (g_menu) [g_menu nav:dx dy:dy ok:ok back:back]; }
+int nnpad_ios_menu_role(uint32_t id, int button);      /* nnpad_ios.c: the game's A (1) and B (2) */
 int ios_pad_menu_button(uint32_t id, int button, int down) {
-    (void)id;
     if (!g_menu || !down) return g_menu != nil;
+    int role = nnpad_ios_menu_role(id, button);      /* as in the game: A confirms, B goes back (the controls' layout setting followed) */
+    if (role == 1) { ios_menu_nav(0, 0, 1, 0); return 1; }
+    if (role == 2) { ios_menu_nav(0, 0, 0, 1); return 1; }
     switch (button) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: ios_menu_nav(0, -1, 0, 0); break;
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: ios_menu_nav(0, 1, 0, 0); break;
     case SDL_GAMEPAD_BUTTON_DPAD_LEFT: ios_menu_nav(-1, 0, 0, 0); break;
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: ios_menu_nav(1, 0, 0, 0); break;
-    case SDL_GAMEPAD_BUTTON_SOUTH: ios_menu_nav(0, 0, 1, 0); break;       /* the confirm button of iOS controllers (A on a Backbone) */
-    case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_START: ios_menu_nav(0, 0, 0, 1); break;
+    case SDL_GAMEPAD_BUTTON_START: ios_menu_nav(0, 0, 0, 1); break;
     default: break;
     }
     return 1;

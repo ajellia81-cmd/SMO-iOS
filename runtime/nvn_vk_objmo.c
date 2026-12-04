@@ -444,7 +444,7 @@ static VkShaderModule mo_vs_get(Prog *prog, VStage *vs, const uint8_t ploc[16]) 
 /* ---- the replay */
 static VkDescriptorSetLayout g_mo_dl; static VkPipelineLayout g_mo_pl; static VkShaderModule g_mo_fs; static VkDescriptorPool g_mo_pool[NSLOT]; static uint64_t g_mo_pool_cb[NSLOT];
 static int g_mo_state;
-typedef struct { VkShaderModule mod; int topo; uint32_t nb, na; uint8_t rate[32]; uint8_t bind[32]; int32_t fmt[32]; uint32_t off[32]; uint8_t loc[32]; VkPipeline p; } MoPipe;
+typedef struct { VkShaderModule mod; int topo; uint32_t nb, na; uint8_t rate[32]; uint8_t bind[32]; int32_t fmt[32]; uint32_t off[32]; uint8_t loc[32]; VkPipeline p; const void *vpn; volatile int ready; } MoPipe;
 static MoPipe g_mo_pipes[512]; static int g_mo_npipes;
 static int64_t g_mo_replayed, g_mo_cand, g_mo_nopipe, g_mo_rframes, g_mo_noprev, g_mo_dupskip;
 static int64_t g_mo_cpu_ns;                         /* the render thread's time in per-object motion (the wrappers at the end of this file) */
@@ -494,30 +494,25 @@ static int mo_init(void) {
     printf("nvn_vk_mo: per-object motion ready: moving objects of the G-buffer pass are drawn again into the motion image (SMO_VK_FG_OBJ=0: off)\n");
     return 1;
 }
-static VkPipeline mo_pipe_get(VkShaderModule mod, int topo, uint32_t nb, const VkVertexInputBindingDescription2EXT *bd, uint32_t na, const VkVertexInputAttributeDescription2EXT *ad) {      /* 0.3.13: the vertex layout given (the draw's and the copies of its GPU-written streams) */
-    MoPipe k; memset(&k, 0, sizeof k);
-    k.mod = mod; k.topo = topo;
-    if (!D.has_vids) {
-        k.nb = nb; k.na = na;
-        for (uint32_t i = 0; i < nb; i++) k.rate[i] = bd[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? 1 : 0;
-        for (uint32_t i = 0; i < na; i++) { k.bind[i] = (uint8_t)ad[i].binding; k.fmt[i] = (int32_t)ad[i].format; k.off[i] = ad[i].offset; k.loc[i] = (uint8_t)ad[i].location; }
-    }
-    for (int i = 0; i < g_mo_npipes; i++) { MoPipe *p = &g_mo_pipes[i]; if (p->mod == k.mod && p->topo == k.topo && p->nb == k.nb && p->na == k.na && !memcmp(p->rate, k.rate, sizeof k.rate) && !memcmp(p->bind, k.bind, sizeof k.bind) && !memcmp(p->fmt, k.fmt, sizeof k.fmt) && !memcmp(p->off, k.off, sizeof k.off) && !memcmp(p->loc, k.loc, sizeof k.loc)) return p->p; }
-    if (g_mo_npipes >= 512) return VK_NULL_HANDLE;
-    VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, mod, "main", NULL},
+/* The pipeline of a key (e->mod .. e->loc), made into e->p; e->ready set after. iOS (2026-12-04): MoltenVK compiles a pipeline
+ * when it is made (tens of ms), and new motion pipelines made on the render thread showed as stutter with frame generation on
+ * (the log: "the replay cost 48.52 ms a frame" as a new area came in). There they are made on a queue of their own; until one is
+ * ready its objects are left out of the replay (they move with the camera in the made frame, as with quality fast). */
+static void mo_pipe_build(MoPipe *e) {
+    VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, e->mod, "main", NULL},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, g_mo_fs, "main", NULL}};
     VkVertexInputBindingDescription vbd[32]; VkVertexInputAttributeDescription vad[32];
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR}; uint32_t ndyn = 2;
     if (D.has_vids) dyn[ndyn++] = VK_DYNAMIC_STATE_VERTEX_INPUT_EXT;
     else {
-        for (uint32_t i = 0; i < nb; i++) { vbd[i].binding = i; vbd[i].stride = 0; vbd[i].inputRate = bd[i].inputRate; }
-        for (uint32_t i = 0; i < na; i++) { vad[i].location = ad[i].location; vad[i].binding = ad[i].binding; vad[i].format = ad[i].format; vad[i].offset = ad[i].offset; }
-        vi.vertexBindingDescriptionCount = nb; vi.pVertexBindingDescriptions = vbd; vi.vertexAttributeDescriptionCount = na; vi.pVertexAttributeDescriptions = vad;
-        if (nb) dyn[ndyn++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE;
+        for (uint32_t i = 0; i < e->nb; i++) { vbd[i].binding = i; vbd[i].stride = 0; vbd[i].inputRate = e->rate[i] ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX; }
+        for (uint32_t i = 0; i < e->na; i++) { vad[i].location = e->loc[i]; vad[i].binding = e->bind[i]; vad[i].format = (VkFormat)e->fmt[i]; vad[i].offset = e->off[i]; }
+        vi.vertexBindingDescriptionCount = e->nb; vi.pVertexBindingDescriptions = vbd; vi.vertexAttributeDescriptionCount = e->na; vi.pVertexAttributeDescriptions = vad;
+        if (e->nb) dyn[ndyn++] = VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE;
     }
-    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = (VkPrimitiveTopology)topo;
-    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.pNext = vk_vp_next(); vp.viewportCount = 1; vp.scissorCount = 1;
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = (VkPrimitiveTopology)e->topo;
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.pNext = e->vpn; vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO}; rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO}; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineColorBlendAttachmentState ba; memset(&ba, 0, sizeof ba); ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
@@ -529,10 +524,38 @@ static VkPipeline mo_pipe_get(VkShaderModule mod, int topo, uint32_t nb, const V
     gi.pNext = &ri; gi.stageCount = 2; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = g_mo_pl;
     if (!D.has_vids) gi.pVertexInputState = &vi;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p) != VK_SUCCESS) { p = VK_NULL_HANDLE; static int nl; if (nl++ < 10) printf("nvn_vk_mo: a motion pipeline was refused by the driver\n"); }
+    e->p = p;
+    __atomic_store_n(&e->ready, 1, __ATOMIC_RELEASE);
+}
+#ifdef SMO_IOS
+#include <dispatch/dispatch.h>
+static void mo_pipe_job(void *e) { mo_pipe_build((MoPipe *)e); }
+#endif
+static VkPipeline mo_pipe_get(VkShaderModule mod, int topo, uint32_t nb, const VkVertexInputBindingDescription2EXT *bd, uint32_t na, const VkVertexInputAttributeDescription2EXT *ad) {      /* 0.3.13: the vertex layout given (the draw's and the copies of its GPU-written streams) */
+    MoPipe k; memset(&k, 0, sizeof k);
+    k.mod = mod; k.topo = topo;
+    if (!D.has_vids) {
+        k.nb = nb; k.na = na;
+        for (uint32_t i = 0; i < nb; i++) k.rate[i] = bd[i].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE ? 1 : 0;
+        for (uint32_t i = 0; i < na; i++) { k.bind[i] = (uint8_t)ad[i].binding; k.fmt[i] = (int32_t)ad[i].format; k.off[i] = ad[i].offset; k.loc[i] = (uint8_t)ad[i].location; }
+    }
+    for (int i = 0; i < g_mo_npipes; i++) { MoPipe *p = &g_mo_pipes[i]; if (p->mod == k.mod && p->topo == k.topo && p->nb == k.nb && p->na == k.na && !memcmp(p->rate, k.rate, sizeof k.rate) && !memcmp(p->bind, k.bind, sizeof k.bind) && !memcmp(p->fmt, k.fmt, sizeof k.fmt) && !memcmp(p->off, k.off, sizeof k.off) && !memcmp(p->loc, k.loc, sizeof k.loc))
+        return __atomic_load_n(&p->ready, __ATOMIC_ACQUIRE) ? p->p : VK_NULL_HANDLE; }
+    if (g_mo_npipes >= 512) return VK_NULL_HANDLE;
     MoPipe *e = &g_mo_pipes[g_mo_npipes++];
     *e = k;
-    if (vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &e->p) != VK_SUCCESS) { e->p = VK_NULL_HANDLE; static int nl; if (nl++ < 10) printf("nvn_vk_mo: a motion pipeline was refused by the driver\n"); }
+    e->vpn = vk_vp_next();
+#ifdef SMO_IOS
+    static dispatch_queue_t q;
+    if (!q) q = dispatch_queue_create("smo.motion-pipelines", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    dispatch_async_f(q, e, mo_pipe_job);
+    return VK_NULL_HANDLE;
+#else
+    mo_pipe_build(e);
     return e->p;
+#endif
 }
 /* ---- coverage: an occlusion query around each replay counts the pixels it wrote (those past the depth check); read 4 frames
  * later without waiting. A key whose replays wrote nothing twice in a row is "dead": the selection leaves it out but for a retry. */
