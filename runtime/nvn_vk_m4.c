@@ -488,6 +488,9 @@ static int skip_active(void) { return skip_on() && (fight_recent() || nvn_front_
 static int skip_active(void) { return skip_on() && fight_recent(); }
 #endif
 static int64_t g_skip_n, g_skip_frames, g_skip_fr_n, g_skip_stage, g_skip_pipe;
+static int g_frame_unshown, g_unshown_run;          /* iOS: this frame left a draw without depth out (not presented); frames so in a row */
+static int64_t g_unshown_frames;
+static int nohold_post_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SMO_VK_NOHOLD_POST"); on = e ? atoi(e) != 0 : 1; } return on; }
 static int g_skip_flag;                            /* set by vstage_get when it returned NULL because the stage is being made */
 static void skip_queue_stage(const SSrc *src, const uint32_t *key, uint32_t fo);
 static void skip_note(int what, uint64_t vh, uint64_t fh) {
@@ -1115,6 +1118,9 @@ static PairRec *pair_get(VStage *vs, VStage *fs) {                 /* g_sh_lock 
 static int sig_note(const PKey *k, int *idx) {     /* g_sh_lock held: the index of the signature when it is NEW, else -1; *idx: its index either way (-1: table full) */
     PKey s = *k;
     s.vs = s.fs = 0; s.topo_class = 2; s.sshade = 0;
+#ifdef SMO_IOS
+    memset(&s.vnb, 0, sizeof s - offsetof(PKey, vnb));      /* 2026-12-05: a signature is the pass state; the vertex layout comes from the vertex stage (lay_find) */
+#endif
     for (int i = 0; i < g_nsig; i++) if (!memcmp(&g_sig[i].k, &s, sizeof s)) { g_sig[i].uses++; *idx = i; return -1; }
     *idx = -1;
     if (g_nsig == 64) return -1;
@@ -1123,6 +1129,28 @@ static int sig_note(const PKey *k, int *idx) {     /* g_sh_lock held: the index 
     return g_nsig++;
 }
 static void cont_learn(PairRec *pr);
+#ifdef SMO_IOS
+/* 2026-12-05, iOS: MoltenVK has no dynamic vertex input, so a pipeline key holds the vertex layout, which a pass signature does
+ * not know: the container prediction (cont_predict) was off. The layout (and topology) a vertex program was drawn with is
+ * learned here, by the hash of its code, from every pipeline a draw uses (and the list of earlier runs); a pair of a container
+ * whose vertex program has a learned layout is predicted with it. */
+typedef struct { uint64_t hb; PKey k; } LayRec;
+static LayRec g_lay[8192];
+static int g_lay_n;
+static void lay_learn(uint64_t hb, const PKey *k) {      /* g_sh_lock held */
+    if (!hb) return;
+    unsigned i = (unsigned)(hb ^ hb >> 29) & 8191;
+    for (int n = 0; n < 8192; n++, i = (i + 1) & 8191) {
+        if (g_lay[i].hb == hb) return;
+        if (!g_lay[i].hb) { if (g_lay_n > 7000) return; g_lay[i].hb = hb; g_lay[i].k = *k; g_lay_n++; return; }
+    }
+}
+static const PKey *lay_find(uint64_t hb) {
+    unsigned i = (unsigned)(hb ^ hb >> 29) & 8191;
+    for (int n = 0; n < 8192; n++, i = (i + 1) & 8191) { if (g_lay[i].hb == hb) return &g_lay[i].k; if (!g_lay[i].hb) return NULL; }
+    return NULL;
+}
+#endif
 static void gpl_shared_vs(VStage *vs);
 /* ---- the job queue of the workers */
 typedef struct Job { struct Job *next; int kind, sshade, cont, has[3], prep; /* prep (session 10): a variation of the preparation (queue g_pq) */ Pipe *pipe; VStage *lvs, *lfs; /* kind 5 (session 9): the pair library of these two stages */ PKey k; uint32_t key0[4], key1[4]; SSrc src[3]; uint64_t cbase, csize, cobase; /* kind 4 (session 7): a copy of a container to walk, its size, the address it was copied from */ uint8_t data[1]; } Job;      /* kind: 0 a program handed over, 1 one pipeline, 2 the stages and the pipeline of a draw the look-ahead met */
@@ -1212,7 +1240,9 @@ static int cpredict_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("SMO_VK_CPREDICT");
-#if defined(__ANDROID__) || defined(SMO_IOS)
+#if defined(SMO_IOS)
+        on = e ? atoi(e) != 0 : 1;                 /* 2026-12-05: on, at most SMO_VK_CPREDICT_MAX (1500) a run, the layouts learned (lay_find) */
+#elif defined(__ANDROID__)
         on = e ? atoi(e) != 0 : 0;
 #else
         on = e ? atoi(e) != 0 : 1;
@@ -1248,6 +1278,18 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
      * came out black (log of 2026-11-30, 1355 draws left out). */
 #ifdef SMO_IOS
     int skippable = k->dfmt != 0;
+    /* 2026-12-05: a draw WITHOUT depth (post effects, composites, layouts) whose pipeline is not there no longer holds the render
+     * thread (0.75 s at the pause screen in a log): its pipeline goes to a worker, the draw is left out, and the frame is NOT
+     * shown (g_frame_unshown: vk_present2 submits it but keeps the last picture up), so no half-drawn (black) frame is seen.
+     * The game goes on; the picture stays still until the pipeline is there. At most 90 frames in a row (1.5 s), then it holds
+     * as before (a pipeline still not there by then is waited for). SMO_VK_NOHOLD_POST=0: hold as before. */
+    if (!skippable && skip_active() && !(p && p->state == 2) && g_unshown_run < 90 && nohold_post_on()) {
+        if (!p) { Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = pipe_new(k, vs, fs, h, 0); job_push_front(j); }
+        plat_mutex_unlock(&g_sh_lock);
+        g_frame_unshown = 1;
+        skip_note(1, vs->hb, fs ? fs->hb : 0);
+        return NULL;
+    }
 #else
     int skippable = 1;
 #endif
@@ -1264,6 +1306,9 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     else if (p->state == 0) { p->state = 1; mine = 1; was_queued = 1; }          /* queued, no worker has begun: made here rather than waited for behind the queue */
     else if (p->state == 1) { waited = 1; t0 = tk(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, PLAT_INFINITE); }
     if (!p->used) {
+#ifdef SMO_IOS
+        lay_learn(vs->hb, k);
+#endif
         int idx, i = sig_note(k, &idx);
         PairRec *pr0 = pair_get(vs, fs);
         pr0->drawn = 1;
@@ -2117,7 +2162,11 @@ static void prewarm_start(void) {
     g_predict = D.has_eds3 && getenv("SMO_VK_PREDICT") && atoi(getenv("SMO_VK_PREDICT"));
     g_scan_on = D.has_eds3 && !(getenv("SMO_VK_LOOKAHEAD") && !atoi(getenv("SMO_VK_LOOKAHEAD")));
     g_cscan = !(getenv("SMO_VK_CSCAN") && !atoi(getenv("SMO_VK_CSCAN")));                              /* session 6: the container scan */
+#ifdef SMO_IOS
+    g_cpredict = !(getenv("SMO_VK_CPREDICT") && !atoi(getenv("SMO_VK_CPREDICT")));      /* 2026-12-05: with learned vertex layouts (lay_find) */
+#else
     g_cpredict = D.has_eds3 && !(getenv("SMO_VK_CPREDICT") && !atoi(getenv("SMO_VK_CPREDICT")));      /* and the pipelines of a container's pass signatures for all its pairs */
+#endif      /* and the pipelines of a container's pass signatures for all its pairs */
     g_cscan_log = getenv("SMO_VK_CSCAN_LOG") && atoi(getenv("SMO_VK_CSCAN_LOG"));
     if (getenv("SMO_VK_CSCAN_STEP") && atoi(getenv("SMO_VK_CSCAN_STEP")) >= 8) g_cscan_step = (uint64_t)atoi(getenv("SMO_VK_CSCAN_STEP")) & ~7ull;
     if (getenv("SMO_VK_CSCAN_REACH") && atoi(getenv("SMO_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("SMO_VK_CSCAN_REACH"));
@@ -2460,9 +2509,22 @@ static uint64_t g_cont_neg[1024];
 static uint32_t g32(uint64_t a) { uint32_t v; memcpy(&v, (const void *)(uintptr_t)a, 4); return v; }
 static uint64_t g64(uint64_t a) { uint64_t v; memcpy(&v, (const void *)(uintptr_t)a, 8); return v; }
 static void cont_predict(PairRec *pr, int i) {     /* g_sh_lock held */
+#ifdef SMO_IOS
+    if (!cpredict_on() || (pr->sigs >> i & 1)) return;
+    const PKey *lay = lay_find(pr->vs->hb);
+    if (!lay) return;                              /* no layout learned for this vertex program yet: tried again when one is */
+    static int budget = -1;
+    if (budget < 0) { const char *e = getenv("SMO_VK_CPREDICT_MAX"); budget = e ? atoi(e) : 1500; }
+    if (g_cs_pred >= budget) { static int said; if (!said++) printf("nvn_vk_cpredict: %d pipelines predicted from containers: no more this run (SMO_VK_CPREDICT_MAX)\n", budget); return; }
+    pr->sigs |= 1ull << i;
+    PKey k = g_sig[i].k;
+    memcpy(&k.vnb, &lay->vnb, sizeof k - offsetof(PKey, vnb));
+    k.topo_class = lay->topo_class;
+#else
     if (!cpredict_on() || !D.has_vids || (pr->sigs >> i & 1)) return;  /* !has_vids: the key holds the vertex layout, which a signature does not know */
     pr->sigs |= 1ull << i;
     PKey k = g_sig[i].k;
+#endif
     k.vs = pr->vs->id; k.fs = pr->fs ? pr->fs->id : 0; k.sshade = pr->fs ? pr->sshade : 0;
     uint64_t h = PK_HASH(&k);
     if (pipe_find(&k, h)) return;
