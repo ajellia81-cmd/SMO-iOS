@@ -828,7 +828,37 @@ static void fg_auto_tick(void) {
         }
     }
 }
+#ifdef SMO_IOS
+/* 2026-12-05, iOS at 120 Hz: a real and a made frame must both fit in 1/60 s of the GPU. In a heavy scene (the fog of the Cap
+ * Kingdom: 14 ms of GPU a real frame) they did not, and the game fell to 42 fps. Then the made frames pause: each real frame is
+ * shown for two 120 Hz refreshes (60 fps as without frame generation), and they come back when the GPU has room again.
+ * Measured each second: the GPU's busy time per real frame (with the made one while they run). */
+static int g_fg_paused;
+static void fg_ios_tick(void) {
+    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; return; }
+    static int64_t last, win_start; static double busy0 = -1; static int n, late, calm;
+    int64_t now = tk(); double f = (double)plat_qpf();
+    double ms = last ? (double)(now - last) * 1000.0 / f : 0;
+    last = now;
+    if (ms <= 0 || ms > 100.0) return;
+    if (!n) { win_start = now; busy0 = g_ts_busy_ns; }
+    n++; if (ms > 18.0) late++;
+    if ((double)(now - win_start) < f) return;
+    double gpu = (g_ts_busy_ns - busy0) / 1e6 / n, latef = (double)late / n;
+    double pair = g_fg_pair_ms > 0 ? g_fg_pair_ms : 3.0;
+    n = late = 0;
+    if (!g_fg_paused) {
+        if (latef > 0.10 && gpu > 15.0) { g_fg_paused = 1; calm = 0; printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef); }
+    } else {
+        calm = gpu + pair < 13.5 && latef < 0.03 ? calm + 1 : 0;
+        if (calm >= 3) { g_fg_paused = 0; printf("nvn_vk_fg: made frames again: the GPU needs %.1f ms a real frame, %.1f more for frame generation\n", gpu, pair); }
+    }
+}
+#endif
 static void fg_note_window(const Window *w) {      /* vk_present2, each real present */
+#ifdef SMO_IOS
+    fg_ios_tick();
+#endif
     fg_auto_tick();
     g_fg_nwin = 0;
     if (w) for (int i = 0; i < w->count && i < 8; i++) if (w->tex[i]) g_fg_wins[g_fg_nwin++] = w->tex[i];
@@ -936,6 +966,9 @@ static int fg_make(VTex *vt, long long frame, const int *crop) {      /* crop: t
         if (fg_on() && q != lastq) { lastq = q; printf("nvn_vk_fg: quality %s\n", q ? "fast: made frames follow the camera only (no moving objects, no forward pass)" : "high: moving objects drawn again, forward pass"); }
     }
     int prev_ok = g_fgprev_ok; g_fgprev_ok = 0;    /* 0.3.18: the last real frame's copy, if that frame was made too */
+#ifdef SMO_IOS
+    if (g_fg_paused) return 0;                      /* the GPU has no room for it (fg_ios_tick) */
+#endif
     if (fg_on()) {
         int64_t now = tk(); double ms = g_fgp_last ? (double)(now - g_fgp_last) * 1000.0 / (double)plat_qpf() : 0;
         if (g_fgp_last && ms < 1000.0) { g_fgp_n[ms <= 40.0 ? 0 : ms <= 56.0 ? 1 : 2]++; g_fg_late_avg = 0.98 * g_fg_late_avg + 0.02 * (ms > 40.0); }
