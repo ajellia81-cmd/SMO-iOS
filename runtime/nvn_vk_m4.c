@@ -1265,6 +1265,14 @@ static void predict_pair(PairRec *pr, int i) {
     g_pred_made++;
     job_push(j);
 }
+/* 2026-12-05: a pipeline a draw needs that waits in the background queue (a prediction, behind hundreds of others: objects of a
+ * new area appeared one by one, a layout was left out every 7 frames for 2 s) is queued again at the front; a worker takes a
+ * pipeline job only while its state is 0, so the copy left behind does nothing. g_sh_lock held. */
+static void pipe_promote(Pipe *p) {
+    if (p->state != 0 || p->predicted == 2) return;
+    Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = p; job_push_front(j);
+    p->predicted = 2;
+}
 /* Render thread, at a draw: the pipeline of the key; made here, or waited for, when it is not ready (the frame is late). */
 static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     uint64_t h = PK_HASH(k);
@@ -1285,6 +1293,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
      * as before (a pipeline still not there by then is waited for). SMO_VK_NOHOLD_POST=0: hold as before. */
     if (!skippable && skip_active() && !(p && p->state == 2) && g_unshown_run < 90 && nohold_post_on()) {
         if (!p) { Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = pipe_new(k, vs, fs, h, 0); job_push_front(j); }
+        else pipe_promote(p);
         plat_mutex_unlock(&g_sh_lock);
         g_frame_unshown = 1;
         skip_note(1, vs->hb, fs ? fs->hb : 0);
@@ -1297,6 +1306,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
         int libs_ready = D.has_gpl && gpl_sep() && !k->sshade && (fs ? vs->lib_state == 2 && fs->lib_state == 2 : vs->lib2_state == 2);
         if (!(libs_ready && (!p || p->state == 0))) {
             if (!p) { Job *j = calloc(1, sizeof *j); j->kind = 1; j->pipe = pipe_new(k, vs, fs, h, 0); job_push_front(j); }
+            else pipe_promote(p);
             plat_mutex_unlock(&g_sh_lock);
             skip_note(1, vs->hb, fs ? fs->hb : 0);
             return NULL;
