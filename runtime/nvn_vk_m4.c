@@ -908,6 +908,7 @@ static void gpl_optimise(Pipe *p) {                /* a worker */
 }
 /* Makes the pipeline of p->k (any thread, no lock: the device calls are thread-safe, the pipeline cache is synchronised by
  * the driver), then marks it made. Returns the milliseconds it took. */
+static int g_warm_last_r;                          /* iOS: the VkResult of the last pipeline made for Metal's cache (warm_main) */
 static double pipe_build(Pipe *p) {
     const PKey *k = &p->k;
     VStage *vs = p->vs, *fs = p->fs;
@@ -1064,6 +1065,7 @@ static double pipe_build(Pipe *p) {
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL);
         vkDestroyPipelineLayout(V.device, p->layout, NULL);
         for (int i = 0; i < 2; i++) if (!(p->dl0_shared >> i & 1) && p->dl[i]) vkDestroyDescriptorSetLayout(V.device, p->dl[i], NULL);
+        g_warm_last_r = (int)r;
         return r == VK_SUCCESS ? 1.0 : -1.0;
     }
     if (r != VK_SUCCESS) {
@@ -1199,7 +1201,10 @@ static void warm_main(void *arg) {
         uint64_t h1 = vh[i % n];
         StageRec r; VkShaderModule mod;
         g_warm_i = i;
-        if (!stage_rec_read(1, h1, &r) || !(mod = module_from_spv(r.spv))) { g_warm_fail++; continue; }
+        static int64_t why[4]; static int nsaid;
+        #define WARM_FAILED(h_, pass_, w_) do { FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)(h_), (pass_), (w_)); fclose(ff); } } while (0)
+        if (!stage_rec_read(1, h1, &r)) { g_warm_fail++; why[0]++; WARM_FAILED(h1, pass, 0); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: its record could not be read\n", (unsigned long long)h1); continue; }
+        if (!(mod = module_from_spv(r.spv))) { g_warm_fail++; why[1]++; WARM_FAILED(h1, pass, 1); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no SPIR-V file %016llx\n", (unsigned long long)h1, (unsigned long long)r.spv); continue; }
         VStage fs; memset(&fs, 0, sizeof fs);
         vstage_from_rec(&fs, &r, h1, mod);
         fs.stage = 1; fs.state = 2; fs.ok = 1; fs.temp = 1; fs.mod = mod;
@@ -1207,8 +1212,9 @@ static void warm_main(void *arg) {
         if (vs) {
             Pipe p; memset(&p, 0, sizeof p);
             p.k = g_warm_pass[pass]; p.k.topo_class = 2; p.vs = vs; p.fs = &fs; p.warm = 1;
-            if (pipe_build(&p) < 0) g_warm_fail++;
-        } else g_warm_fail++;
+            if (pipe_build(&p) < 0) { g_warm_fail++; why[3]++; WARM_FAILED(h1, pass, 3); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx (pass %d, inputs %x, %d samplers): the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, fs.in_attr, fs.nsmp, g_warm_last_r); }
+        } else { g_warm_fail++; why[2]++; WARM_FAILED(h1, pass, 2); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no vertex stage for its inputs %x\n", (unsigned long long)h1, fs.in_attr); }
+        if (i % 5000 == 4999) { printf("nvn_vk_warm: failed so far: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)why[0], (long long)why[1], (long long)why[2], (long long)why[3]); fflush(stdout); }
         vkDestroyShaderModule(V.device, mod, NULL);
         if ((double)(tk() - last_save) > 10.0 * (double)plat_qpf()) {      /* every 10 s: where to resume */
             last_save = tk();

@@ -553,6 +553,26 @@ static int g_warm_shown, g_warm_over;
 }
 @end
 static SMOWarmTarget *g_warm_target;
+static void warm_overlay_poll(void);
+static void warm_timer_start(void) {               /* a timer of its own on the main queue (the Bayonetta 3 port): the progress reaches iOS whatever SDL's loop does in the background */
+    static dispatch_source_t tm;
+    if (tm) return;
+    tm = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_event_handler(tm, ^{
+        warm_overlay_poll();
+        static int n; static long long last = -1;
+        task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; memset(&vi, 0, sizeof vi);
+        task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
+        long long fp = (long long)(vi.phys_footprint >> 20), d = 0, t = 0;
+        int run = nvn_vk_warm_state(&d, &t);
+        if (run && (last < 0 || fp - last >= 150 || last - fp >= 150 || ++n % 60 == 0)) {
+            printf("ios: memory: %lld MB, %lld MB left before iOS ends the app; shader preparation %lld of %lld\n", fp, (long long)(os_proc_available_memory() >> 20), d, t);
+            fflush(stdout); last = fp;
+        }
+    });
+    dispatch_resume(tm);
+}
 void ios_warm_start(void) {                        /* ios_menu.m: the menu's button */
     if (g_warm_shown) return;
     UIWindow *w = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
@@ -579,6 +599,7 @@ void ios_warm_start(void) {                        /* ios_menu.m: the menu's but
     nvn_vk_warm_begin();
     keepalive(1);
     ctask_begin();
+    warm_timer_start();
     printf("ios: shader preparation started from the menu\n"); fflush(stdout);
 }
 static void warm_overlay_poll(void) {              /* main thread, every 250 ms (also in the background: the main loop runs) */
@@ -684,7 +705,7 @@ int main(int argc, char *argv[]) {
         ios_pad_poll_main();
         uint64_t now = plat_ms64();
         if (now - last_battery >= 2000) { last_battery = now; battery_poll(); }
-        if (now - last_prep >= 250) { last_prep = now; prep_overlay_poll(); warm_overlay_poll(); }
+        if (now - last_prep >= 250) { last_prep = now; prep_overlay_poll(); }
         if (!g_game_started && g_active && now - last_check >= 1000) {      /* the files were put in meanwhile */
             last_check = now;
             if (game_files(missing, sizeof missing)) { printf("smo: the game's files are there now\n"); start_game(); }
