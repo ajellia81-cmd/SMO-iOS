@@ -6846,6 +6846,7 @@ swap: ;
     int ok = V.swapchain || swapchain_create();
     plat_atomic_inc(&g_wd_try);
 #ifdef SMO_IOS
+    if (!progress && nvn_front_loading_screen_s() > 0) g_load_last_frame = frame;
     if (!progress) {                               /* 2026-12-05: a frame that left a draw without depth out is submitted, not shown (nvn_vk_m4.c) */
         if (g_frame_unshown) {
             g_unshown_run++; g_unshown_frames++;
