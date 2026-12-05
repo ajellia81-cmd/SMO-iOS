@@ -847,11 +847,21 @@ static void fg_ios_tick(void) {
     double gpu = (g_ts_busy_ns - busy0) / 1e6 / n, latef = (double)late / n;
     double pair = g_fg_pair_ms > 0 ? g_fg_pair_ms : 3.0;
     n = late = 0;
+    /* 2026-12-05: a pause no longer lasts for good. In a log the made frames paused once (a heavy moment) and never came back:
+     * the test for coming back (GPU + frame generation < 13.5 ms) was never met while the pair cost 4.3 ms. Now: back when
+     * GPU + frame generation < 15.0 ms for 2 s, and every 10 s paused they are tried again (a try that is late again pauses
+     * them at once, without a line). */
+    static int trying, paused_s;
     if (!g_fg_paused) {
-        if (latef > 0.10 && gpu > 15.0) { g_fg_paused = 1; calm = 0; printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef); }
+        if (latef > 0.10 && gpu > 15.0) {
+            g_fg_paused = 1; calm = 0; paused_s = 0;
+            if (!trying) printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef);
+        } else if (trying && ++trying > 3) { trying = 0; printf("nvn_vk_fg: made frames again (tried after a pause): the GPU needs %.1f ms a real frame with them\n", gpu); }
     } else {
-        calm = gpu + pair < 13.5 && latef < 0.03 ? calm + 1 : 0;
-        if (calm >= 3) { g_fg_paused = 0; printf("nvn_vk_fg: made frames again: the GPU needs %.1f ms a real frame, %.1f more for frame generation\n", gpu, pair); }
+        paused_s++;
+        calm = gpu + pair < 15.0 && latef < 0.05 ? calm + 1 : 0;
+        if (calm >= 2) { g_fg_paused = 0; trying = 0; printf("nvn_vk_fg: made frames again: the GPU needs %.1f ms a real frame, %.1f more for frame generation\n", gpu, pair); }
+        else if (paused_s >= 10) { g_fg_paused = 0; trying = 1; }
     }
 }
 #endif
