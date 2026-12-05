@@ -254,6 +254,16 @@ static void app_resume(void) {                       /* main thread */
     fflush(stdout);
 }
 static void observe_app(void) {
+    {   /* 2026-12-05: a first start after an install stayed black: the app went inactive while the game started and the
+         * notice that it was active again never came. Each second: active in iOS's eyes but held here -> it goes on. */
+        dispatch_source_t tm = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
+        dispatch_source_set_event_handler(tm, ^{
+            if (!g_active && g_layer && UIApplication.sharedApplication.applicationState == UIApplicationStateActive) { printf("ios: active, but no notice of it came: the game goes on\n"); app_resume(); }
+        });
+        dispatch_resume(tm);
+        static dispatch_source_t keep; keep = tm;
+    }
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     NSOperationQueue *q = NSOperationQueue.mainQueue;
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:q usingBlock:^(NSNotification *n) { (void)n; app_pause("inactive"); }];

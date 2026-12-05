@@ -151,7 +151,11 @@ static VkShaderModule module_from_spv(uint64_t h) {              /* any thread; 
     VkShaderModule mod = NULL;
     snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
     FILE *fp = fopen(path, "rb");
-    if (!fp) return NULL;
+    if (!fp) {                                     /* iOS 2026-12-05: moved aside by the clean-up (warm_clean_spv) while a stage of this run names it: taken back */
+        char old[160]; snprintf(old, sizeof old, "%s/spv_old/%016llx.spv", vkc_dir(), (unsigned long long)h);
+        if (rename(old, path) == 0) fp = fopen(path, "rb");
+        if (!fp) return NULL;
+    }
     if (g_offline) { fclose(fp); return (VkShaderModule)(uintptr_t)1; }      /* --prepare-shaders: no device; the file being there is all that is asked */
     fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
     uint32_t *words = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
@@ -1231,8 +1235,8 @@ static void warm_clean_old(void) {
     fflush(stdout);
 }
 /* 2026-12-05: the SPIR-V files no stage record names any more (left by the records of earlier builds), and the progress files
- * of earlier ways of the shader preparation. Run before any worker (prewarm_start): a stage made in this run cannot be using
- * a file that is removed. */
+ * of earlier ways of the shader preparation. On a thread of its own while the game starts: a file is moved aside (spv_old/),
+ * and module_from_spv takes it back if a stage of this run names it; what is still aside at the next clean-up is removed. */
 static int spv_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
 static void warm_clean_spv(void) {
     char dir[300]; snprintf(dir, sizeof dir, "%s/stage", vkc_dir());
@@ -1248,6 +1252,19 @@ static void warm_clean_spv(void) {
     }
     if (dd) closedir(dd);
     if (!nu) { free(used); printf("nvn_vk_warm: no stage record read: the SPIR-V files are left alone\n"); return; }
+    {   /* what an earlier run moved aside and no stage took back since: removed now */
+        char odir[300]; snprintf(odir, sizeof odir, "%s/spv_old", vkc_dir());
+        int n0 = 0; long long b0 = 0; DIR *od = opendir(odir); struct dirent *oe;
+        while (od && (oe = readdir(od))) {
+            if (oe->d_name[0] == '.') continue;
+            char pth[600]; snprintf(pth, sizeof pth, "%s/%s", odir, oe->d_name);
+            struct stat st2; long long sz = stat(pth, &st2) == 0 ? (long long)st2.st_size : 0;
+            if (!remove(pth)) { n0++; b0 += sz; }
+        }
+        if (od) closedir(od);
+        if (n0) printf("nvn_vk_warm: %d SPIR-V files moved aside by an earlier run removed (%.1f MB)\n", n0, b0 / 1048576.0);
+        plat_mkdirs(odir);
+    }
     qsort(used, (size_t)nu, sizeof *used, spv_cmp);
     char sdir[300]; snprintf(sdir, sizeof sdir, "%s/spv", vkc_dir());
     int gone = 0, kept = 0; long long bytes = 0;
@@ -1257,15 +1274,15 @@ static void warm_clean_spv(void) {
         if (L != 20 || strcmp(e->d_name + 16, ".spv")) continue;
         uint64_t h = strtoull(e->d_name, NULL, 16);
         if (bsearch(&h, used, (size_t)nu, sizeof *used, spv_cmp)) { kept++; continue; }
-        char path[600]; snprintf(path, sizeof path, "%s/%s", sdir, e->d_name);
+        char path[600], to[700]; snprintf(path, sizeof path, "%s/%s", sdir, e->d_name); snprintf(to, sizeof to, "%s/spv_old/%s", vkc_dir(), e->d_name);
         struct stat stt; long long sz = stat(path, &stt) == 0 ? (long long)stt.st_size : 0;
-        if (!remove(path)) { gone++; bytes += sz; }
+        if (!rename(path, to)) { gone++; bytes += sz; }      /* aside, not removed: module_from_spv takes one back if a stage of this run names it */
     }
     if (dd) closedir(dd);
     free(used);
     static const char *old[] = {"warm_done.txt", "warm_done2.txt", "warm_failed.txt", "warm_failed.tmp"};
     for (int i = 0; i < 4; i++) remove(vkc_file(old[i]));
-    printf("nvn_vk_warm: %d SPIR-V files no stage record names removed (%.1f MB), %d kept\n", gone, bytes / 1048576.0, kept);
+    printf("nvn_vk_warm: %d SPIR-V files no stage record names moved aside (%.1f MB; removed at the next cleanup), %d kept\n", gone, bytes / 1048576.0, kept);
     fflush(stdout);
 }
 static void warm_clean_main(void *arg) {
@@ -1277,7 +1294,7 @@ static void warm_clean_main(void *arg) {
     warm_clean_spv();
     if ((f = fopen(vkc_file(mk), "wb"))) fclose(f);
 }
-void nvn_vk_clean_old_start(void) { warm_clean_main(NULL); }      /* before any worker: once a build, a second or two */      /* prewarm_start */
+void nvn_vk_clean_old_start(void) { plat_thread_start(warm_clean_main, NULL, 1u << 20, "old records"); }      /* a thread of its own: the first start of a build is not held by it (a black screen at a first start: 2026-12-05) */      /* prewarm_start */
 /* One compile: 0 done, else why it failed (1 record, 2 SPIR-V, 3 vertex stage, 4 pipeline refused). */
 /* A job: a fragment stage with an output shape (kind 1), or a vertex stage with the formats of the attributes it reads in one
  * of the game's layouts (kind 0). */
