@@ -488,7 +488,6 @@ static int skip_active(void) { return skip_on() && (fight_recent() || nvn_front_
 static int skip_active(void) { return skip_on() && fight_recent(); }
 #endif
 static int64_t g_skip_n, g_skip_frames, g_skip_fr_n, g_skip_stage, g_skip_pipe;
-static int64_t g_load_last_frame = -1000;           /* iOS: the last frame of a loading screen (vk_present2) */
 static int g_frame_unshown, g_unshown_run;          /* iOS: this frame left a draw without depth out (not presented); frames so in a row */
 static int64_t g_unshown_frames;
 static int nohold_post_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("SMO_VK_NOHOLD_POST"); on = e ? atoi(e) != 0 : 1; } return on; }
@@ -1310,12 +1309,6 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
             else pipe_promote(p);
             plat_mutex_unlock(&g_sh_lock);
             skip_note(1, vs->hb, fs ? fs->hb : 0);
-#ifdef SMO_IOS
-            /* 2026-12-05: in the first 2 s after a loading screen a frame with 3D draws left out is not shown either: a new
-             * area came up black and its objects appeared one by one; now the loading picture stays up until they are there
-             * (at most 1.5 s, g_unshown_run). */
-            if (nvn_front_frame_next() - g_load_last_frame < 120) g_frame_unshown = 1;
-#endif
             return NULL;
         }
     }
