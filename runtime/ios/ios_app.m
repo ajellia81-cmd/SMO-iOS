@@ -496,7 +496,7 @@ static void keepalive(int on) {
  * com.kdt.livecontainer.bgtask.* (TweakLoader/BackgroundTasks.m). If iOS refuses it, the silent sound above still keeps the
  * app running, and a stopped preparation goes on where it was. */
 static id g_ctask;                                    /* BGContinuedProcessingTask, while it runs */
-static int g_ctask_registered;
+static int g_ctask_registered, g_ctask_again;      /* again: iOS ended it while the work goes on: asked for anew when the app is active again */
 static NSString *ctask_id(void) {
     NSArray *ids = NSBundle.mainBundle.infoDictionary[@"BGTaskSchedulerPermittedIdentifiers"];
     for (NSString *i in ids) if ([i isKindOfClass:NSString.class] && [i hasSuffix:@".bgtask.shaderprep"]) return i;
@@ -512,10 +512,10 @@ static void ctask_begin(void) {
     if (!g_ctask_registered) {
         BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *t) {
             NSProgress *pr = [t respondsToSelector:@selector(progress)] ? ((NSProgress *(*)(id, SEL))objc_msgSend)(t, @selector(progress)) : nil;
-            pr.totalUnitCount = 1000;
+            { long long d0 = 0, t0 = 0; nvn_vk_warm_state(&d0, &t0); pr.totalUnitCount = t0 > 0 ? t0 : 1000; }
             t.expirationHandler = ^{
                 printf("ios: shader preparation: iOS ended the background task (it goes on while the app runs, and where it was next time)\n"); fflush(stdout);
-                dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGTask *)g_ctask setTaskCompletedWithSuccess:NO]; g_ctask = nil; } });
+                dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGTask *)g_ctask setTaskCompletedWithSuccess:NO]; g_ctask = nil; } g_ctask_again = 1; });
             };
             dispatch_async(dispatch_get_main_queue(), ^{ g_ctask = t; });
             printf("ios: shader preparation: the background task runs (iOS shows its progress)\n"); fflush(stdout);
@@ -532,7 +532,11 @@ static void ctask_begin(void) {
 static void ctask_progress(float f, int over, int ok) {
     id ct = g_ctask;
     if (!ct) return;
-    if ([ct respondsToSelector:@selector(progress)]) ((NSProgress *(*)(id, SEL))objc_msgSend)(ct, @selector(progress)).completedUnitCount = (int64_t)(f * 1000.0f);
+    if ([ct respondsToSelector:@selector(progress)]) {      /* the compiles themselves as units: it moves every second (iOS ends a task whose progress stands still) */
+        NSProgress *pr = ((NSProgress *(*)(id, SEL))objc_msgSend)(ct, @selector(progress));
+        long long d = 0, t = 0; nvn_vk_warm_state(&d, &t);
+        if (t > 0) { pr.totalUnitCount = t; pr.completedUnitCount = over && ok ? t : d; }
+    }
     SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
     if ([ct respondsToSelector:ut]) ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(ct, ut, @"셰이더 준비", [NSString stringWithFormat:@"%.1f%%", f * 100.0f]);
     if (over) { [(BGTask *)ct setTaskCompletedWithSuccess:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
@@ -561,6 +565,7 @@ static void warm_timer_start(void) {               /* a timer of its own on the 
     dispatch_source_set_timer(tm, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 4);
     dispatch_source_set_event_handler(tm, ^{
         warm_overlay_poll();
+        { long long d0 = 0, t0 = 0; if (g_ctask_again && g_active && !g_ctask && nvn_vk_warm_state(&d0, &t0)) { g_ctask_again = 0; printf("ios: shader preparation: the background task is asked for again\n"); ctask_begin(); } }
         static int n; static long long last = -1;
         task_vm_info_data_t vi; mach_msg_type_number_t c = TASK_VM_INFO_COUNT; memset(&vi, 0, sizeof vi);
         task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
