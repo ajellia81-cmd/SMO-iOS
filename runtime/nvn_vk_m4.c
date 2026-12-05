@@ -1131,6 +1131,30 @@ static int warm_pk_cmp(const void *a, const void *b) { uint64_t x = *(const uint
  * vertex stage's text follows the formats of the attributes it reads. Metal's cache hits only an identical text. So every
  * fragment stage is compiled for every output shape the game's passes have (pipes.bin: all the pipelines ever made here),
  * and every vertex stage for every layout of the attributes it reads that the game's draws have used. */
+/* What of a format reaches a stage's Metal text (MoltenVK -> SPIRV-Cross): a fragment output is padded to its target's
+ * component count, a vertex input is told its component count and whether it is an 8- or 16-bit integer. A log with the
+ * formats themselves as groups gave 966,478 compiles (18 hours); by these classes far fewer, and the same texts.
+ * fmt_class: components * 16 + bits per component (8/16/32/64 -> 0..3) * 4 + kind (0 float/normalized/scaled/srgb, 1 uint,
+ * 2 sint); a format not in the table: 1000 + the format (a class of its own). */
+static int fmt_class(int32_t f) {
+    int c = 0, b = 0, k = 0;
+    if (f >= 2 && f <= 8) { c = (f == 4 || f == 5) ? 3 : 4; b = 0; }
+    else if (f >= 9 && f <= 56) {                  /* 8-bit: R8, R8G8, R8G8B8, B8G8R8, R8G8B8A8, B8G8R8A8, A8B8G8R8 (7 each) */
+        static const int comps[7] = {1, 2, 3, 3, 4, 4, 4};
+        int g = (f - 9) / 7, o = (f - 9) % 7;
+        c = comps[g]; b = 0; k = o == 4 ? 1 : o == 5 ? 2 : 0;
+    }
+    else if (f >= 57 && f <= 68) { c = 4; b = 2; int o = (f - 57) % 6; k = o == 4 ? 1 : o == 5 ? 2 : 0; }      /* 10:10:10:2 packs */
+    else if (f >= 70 && f <= 97) {                 /* 16-bit: R16, R16G16, R16G16B16, R16G16B16A16 (7 each) */
+        int g = (f - 70) / 7, o = (f - 70) % 7;
+        c = g + 1; b = 1; k = o == 4 ? 1 : o == 5 ? 2 : 0;
+    }
+    else if (f >= 98 && f <= 109) { int g = (f - 98) / 3, o = (f - 98) % 3; c = g + 1; b = 2; k = o == 0 ? 1 : o == 1 ? 2 : 0; }      /* 32-bit */
+    else if (f >= 110 && f <= 121) { int g = (f - 110) / 3, o = (f - 110) % 3; c = g + 1; b = 3; k = o == 0 ? 1 : o == 1 ? 2 : 0; }    /* 64-bit */
+    else if (f == 122 || f == 123) { c = 3; b = 2; }
+    else return 1000 + f;
+    return c * 16 + b * 4 + k;
+}
 typedef struct { PKey k; uint64_t sig; } WGroup;
 static WGroup *g_wfg; static int g_nwfg;           /* fragment: output shapes, each with one real pass of that shape */
 typedef struct { uint8_t fmt[16], bind[16], rate[17]; uint8_t topo; } WLay;
@@ -1145,10 +1169,10 @@ static void warm_groups(void) {
         if (r.magic != PIPEREC_MAGIC || r.compute) continue;
         if (r.fs_h) {                              /* the pass's output shape */
             uint64_t sg = 0xcbf29ce484222325ull;
-            int32_t sh[8] = {0};                   /* the formats themselves: no guess about which ones give the same text */
-            for (int i = 0; i < r.k.ncolor && i < 8; i++) sh[i] = r.k.cfmt[i];
+            int32_t sh[8] = {0};                   /* each target's class (fmt_class) */
+            for (int i = 0; i < r.k.ncolor && i < 8; i++) sh[i] = fmt_class(r.k.cfmt[i]);
             sg = warm_hash(&r.k.ncolor, 1, sg); sg = warm_hash(sh, sizeof sh, sg); sg = warm_hash(&r.k.samples, 1, sg);
-            sg = warm_hash(&r.k.sshade, 1, sg); sg = warm_hash(&r.k.a2c, 1, sg); sg = warm_hash(&r.k.sample_mask, 4, sg); sg = warm_hash(&r.k.dfmt, 4, sg);
+            sg = warm_hash(&r.k.sshade, 1, sg); sg = warm_hash(&r.k.a2c, 1, sg); sg = warm_hash(&r.k.sample_mask, 4, sg); { int dz = r.k.dfmt != 0; sg = warm_hash(&dz, 4, sg); }
             int i; for (i = 0; i < g_nwfg; i++) if (g_wfg[i].sig == sg) break;
             if (i == g_nwfg) {
                 if (g_nwfg == cfg) g_wfg = realloc(g_wfg, (size_t)(cfg = cfg ? cfg * 2 : 32) * sizeof *g_wfg);
@@ -1165,7 +1189,7 @@ static void warm_groups(void) {
         }
     }
     if (fp) fclose(fp);
-    printf("nvn_vk_warm: the game's pipelines (pipes.bin): %d fragment output shapes, %d vertex layouts\n", g_nwfg, g_nwlay);
+    printf("nvn_vk_warm: the game's pipelines (pipes.bin): %d fragment output shapes (by format class), %d vertex layouts\n", g_nwfg, g_nwlay);
     for (int i = 0; i < g_nwfg; i++) printf("nvn_vk_warm:   shape %d: %d colour (formats %d %d %d %d), depth %d, %d samples\n", i, g_wfg[i].k.ncolor, g_wfg[i].k.cfmt[0], g_wfg[i].k.cfmt[1], g_wfg[i].k.cfmt[2], g_wfg[i].k.cfmt[3], g_wfg[i].k.dfmt, g_wfg[i].k.samples);
 }
 static VStage *warm_vs_for(uint32_t in_attr) {     /* a vertex stage that writes exactly what the fragment stage reads */
@@ -1306,7 +1330,8 @@ static void warm_main(void *arg) {
                 uint64_t sg = 0xcbf29ce484222325ull; int ok = 1;
                 for (int loc = 0; loc < 16; loc++) if (st.in_attr >> loc & 1) {
                     if (!g_wlay[l].fmt[loc]) { ok = 0; break; }
-                    sg = warm_hash(&loc, 4, sg); sg = warm_hash(&g_wlay[l].fmt[loc], 1, sg); sg = warm_hash(&g_wlay[l].rate[g_wlay[l].bind[loc]], 1, sg);
+                    int fc = fmt_class(g_wlay[l].fmt[loc]);
+                    sg = warm_hash(&loc, 4, sg); sg = warm_hash(&fc, 4, sg); sg = warm_hash(&g_wlay[l].rate[g_wlay[l].bind[loc]], 1, sg);
                 }
                 sg = warm_hash(&g_wlay[l].topo, 1, sg);
                 if (!ok) continue;
