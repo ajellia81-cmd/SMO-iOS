@@ -571,17 +571,34 @@ static long long dir_bytes(const char *path) {
     fts_close(ft);
     return n;
 }
+static long long metal_bytes(const char *root, int *ndirs) {      /* the bytes in folders named like "*metal*" under root (not under Documents) */
+    char *pv[2] = {(char *)root, NULL}; long long n = 0; int depth_in = -1;
+    FTS *ft = fts_open(pv, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
+    if (!ft) return 0;
+    FTSENT *e;
+    while ((e = fts_read(ft))) {
+        if (e->fts_info == FTS_D) {
+            if (e->fts_level == 1 && !strcmp(e->fts_name, "Documents")) { fts_set(ft, e, FTS_SKIP); continue; }
+            if (depth_in < 0 && strcasestr(e->fts_name, "metal")) { depth_in = e->fts_level; (*ndirs)++; static int said; if (said++ < 6) printf("ios: Metal's shader cache folder: %s\n", e->fts_path); }
+        } else if (e->fts_info == FTS_DP) { if (e->fts_level == depth_in) depth_in = -1; }
+        else if (e->fts_info == FTS_F && depth_in >= 0 && e->fts_statp) n += (long long)e->fts_statp->st_blocks * 512;
+    }
+    fts_close(ft);
+    return n;
+}
 static void metal_cache_log(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        char real[1024] = ""; confstr(_CS_DARWIN_USER_CACHE_DIR, real, sizeof real);
-        NSString *a = [[NSString stringWithUTF8String:real] stringByAppendingPathComponent:@"com.apple.metal"];
-        NSString *b = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"com.apple.metal"];
-        long long na = dir_bytes(a.UTF8String), nb = [a isEqualToString:b] ? 0 : dir_bytes(b.UTF8String);
+        /* inside LiveContainer the guest's home is <host container>/Documents/Data/Application/<id>: Metal writes its cache under
+         * the host's container (the process's own); the guest's Library and tmp are looked at too */
+        NSString *home = NSHomeDirectory(), *host = home;
+        NSRange r = [home rangeOfString:@"/Documents/Data/Application/"];
+        if (r.location != NSNotFound) host = [home substringToIndex:r.location];
+        int nd = 0;
+        long long nh = metal_bytes(host.UTF8String, &nd), ng = 0;
+        if (![host isEqualToString:home]) { ng = metal_bytes([home stringByAppendingPathComponent:@"Library"].UTF8String, &nd) + metal_bytes([home stringByAppendingPathComponent:@"tmp"].UTF8String, &nd); }
         long long d = 0, t = 0; nvn_vk_warm_state(&d, &t);
-        long long all = (na > 0 ? na : 0) + (nb > 0 ? nb : 0);
-        printf("ios: Metal's shader cache: %.1f MB (%s: %.1f MB; %s: %.1f MB); shader preparation %lld of %lld%s\n", all / 1048576.0,
-               a.UTF8String, na / 1048576.0, b.UTF8String, nb / 1048576.0, d, t,
-               d > 0 && t > 0 ? [NSString stringWithFormat:@", about %.1f GB at the end at this rate", all / 1073741824.0 * (double)t / (double)d].UTF8String : "");
+        long long all = nh + ng;
+        printf("ios: Metal's shader cache: %.1f MB in %d folders (host %.1f MB, the app's own %.1f MB); shader preparation %lld of %lld\n", all / 1048576.0, nd, nh / 1048576.0, ng / 1048576.0, d, t);
         fflush(stdout);
     });
 }
