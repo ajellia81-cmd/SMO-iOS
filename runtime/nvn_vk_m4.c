@@ -1115,6 +1115,7 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
  * (warm_done.txt), done again after an iOS update (Metal empties its cache then: the marker holds the system's build). */
 #ifdef SMO_IOS
 #include <dirent.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 static volatile int g_warm_run, g_warm_stop;
 static volatile int64_t g_warm_i, g_warm_total, g_warm_fail, g_warm_left = -1;
@@ -1229,15 +1230,54 @@ static void warm_clean_old(void) {
     printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone, bytes / 1048576.0);
     fflush(stdout);
 }
+/* 2026-12-05: the SPIR-V files no stage record names any more (left by the records of earlier builds), and the progress files
+ * of earlier ways of the shader preparation. Run before any worker (prewarm_start): a stage made in this run cannot be using
+ * a file that is removed. */
+static int spv_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void warm_clean_spv(void) {
+    char dir[300]; snprintf(dir, sizeof dir, "%s/stage", vkc_dir());
+    uint64_t *used = NULL; int nu = 0, cu = 0;
+    DIR *dd = opendir(dir); struct dirent *e;
+    while (dd && (e = readdir(dd))) {
+        size_t L = strlen(e->d_name);
+        if (L < 5 || strcmp(e->d_name + L - 3, ".st") || e->d_name[1] != '_' || e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        StageRec r;
+        if (!stage_rec_read(e->d_name[0] - '0', strtoull(e->d_name + 2, NULL, 16), &r)) continue;
+        if (nu == cu) used = realloc(used, (size_t)(cu = cu ? cu * 2 : 8192) * sizeof *used);
+        used[nu++] = r.spv;
+    }
+    if (dd) closedir(dd);
+    if (!nu) { free(used); printf("nvn_vk_warm: no stage record read: the SPIR-V files are left alone\n"); return; }
+    qsort(used, (size_t)nu, sizeof *used, spv_cmp);
+    char sdir[300]; snprintf(sdir, sizeof sdir, "%s/spv", vkc_dir());
+    int gone = 0, kept = 0; long long bytes = 0;
+    dd = opendir(sdir);
+    while (dd && (e = readdir(dd))) {
+        size_t L = strlen(e->d_name);
+        if (L != 20 || strcmp(e->d_name + 16, ".spv")) continue;
+        uint64_t h = strtoull(e->d_name, NULL, 16);
+        if (bsearch(&h, used, (size_t)nu, sizeof *used, spv_cmp)) { kept++; continue; }
+        char path[600]; snprintf(path, sizeof path, "%s/%s", sdir, e->d_name);
+        struct stat stt; long long sz = stat(path, &stt) == 0 ? (long long)stt.st_size : 0;
+        if (!remove(path)) { gone++; bytes += sz; }
+    }
+    if (dd) closedir(dd);
+    free(used);
+    static const char *old[] = {"warm_done.txt", "warm_done2.txt", "warm_failed.txt", "warm_failed.tmp"};
+    for (int i = 0; i < 4; i++) remove(vkc_file(old[i]));
+    printf("nvn_vk_warm: %d SPIR-V files no stage record names removed (%.1f MB), %d kept\n", gone, bytes / 1048576.0, kept);
+    fflush(stdout);
+}
 static void warm_clean_main(void *arg) {
     (void)arg;
-    char mk[64]; snprintf(mk, sizeof mk, "old_removed_%u.txt", (unsigned)STAGEREC_MAGIC);
+    char mk[64]; snprintf(mk, sizeof mk, "old_removed2_%u.txt", (unsigned)STAGEREC_MAGIC);
     FILE *f = fopen(vkc_file(mk), "rb");
     if (f) { fclose(f); return; }
     warm_clean_old();
+    warm_clean_spv();
     if ((f = fopen(vkc_file(mk), "wb"))) fclose(f);
 }
-void nvn_vk_clean_old_start(void) { plat_thread_start(warm_clean_main, NULL, 1u << 20, "old records"); }      /* prewarm_start */
+void nvn_vk_clean_old_start(void) { warm_clean_main(NULL); }      /* before any worker: once a build, a second or two */      /* prewarm_start */
 /* One compile: 0 done, else why it failed (1 record, 2 SPIR-V, 3 vertex stage, 4 pipeline refused). */
 /* A job: a fragment stage with an output shape (kind 1), or a vertex stage with the formats of the attributes it reads in one
  * of the game's layouts (kind 0). */
@@ -2435,7 +2475,7 @@ static void prewarm_start(void) {
     plat_cond_init(&g_sh_cv); plat_cond_init(&g_jq_cv);
     plat_mkdirs(vkc_dir()); plat_mkdirs(vkc_file("spv")); plat_mkdirs(vkc_file("stage"));
 #ifdef SMO_IOS
-    nvn_vk_clean_old_start();                      /* 2026-12-05: the stage records of earlier builds, once a build, on a thread of its own */
+    nvn_vk_clean_old_start();                      /* 2026-12-05: the stage records of earlier builds and the SPIR-V files no record names, once a build, before any worker */
 #endif
     var_index_load();
     if (getenv("SMO_VK_CACHE")) printf("nvn_vk: cache folder %s (SMO_VK_CACHE)\n", vkc_dir());
