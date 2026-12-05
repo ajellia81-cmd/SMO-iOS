@@ -170,6 +170,11 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     __weak RecompMenu *me = self;
     [_rows addObject:[self button:@"Resume" action:^(MenuRow *r) { (void)r; ios_menu_toggle(); }]];
     [_rows addObject:[self button:@"Exit" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
+    {   /* 2026-12-05: the shaders prepared ahead (ios_app.m ios_warm_start, nvn_vk_m4.c warm_main) */
+        int nvn_vk_warm_finished(void); void ios_warm_start(void);
+        NSString *t = nvn_vk_warm_finished() ? @"Prepare shaders (done)" : @"Prepare shaders (1-2 hours)";
+        [_rows addObject:[self button:t action:^(MenuRow *r) { (void)r; ios_warm_start(); }]];
+    }
     [_rows addObject:[self header:@"Graphics"]];
     [_rows addObject:[self toggle:0 key:"widescreen" label:@"Widescreen (fills the screen)" def:@"on" picture:NO restart:YES]];
     [_rows addObject:[self slider:0 key:"sharpening" label:@"Sharpening" lo:0 hi:100 step:5 def:@"0" unit:@"%" mul:1 picture:YES restart:NO]];

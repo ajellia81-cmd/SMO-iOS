@@ -18,6 +18,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreMotion/CoreMotion.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AVFoundation/AVFoundation.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_metal.h>
@@ -228,12 +229,13 @@ void ios_display_fg(int on) {                         /* any thread: frame gener
 }
 
 /* ---------------------------------------------------------------- the background */
+static int g_keep_on;                                 /* the shader preparation's silent sound runs (keepalive) */
 static void app_pause(const char *why) {             /* main thread */
     if (!g_active) return;
     g_active = 0;
     printf("ios: the app is %s: the game is held, nothing is drawn, the sound stops\n", why);
     display_background_hold(1);
-    audio_pause();
+    if (!g_keep_on) audio_pause();                 /* the shader preparation keeps the sound session (ios_warm_start): the game is held, silent */
     motion_stop();
     if (g_game_started) android_window_changed(NULL);     /* returns once the GPU's work is done and the swapchain is gone */
     if (g_game_started) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ nvn_vk_pcache_save("the app went to the background"); });
@@ -444,6 +446,109 @@ static void prep_overlay_poll(void) {                 /* main thread, every 250 
     g_prep_label.text = [NSString stringWithFormat:@"첫 실행 셰이더 준비 중… %d%%  (%u분 %02u초)\n처음 한 번만 합니다. 몇 분 걸릴 수 있어요.", (int)(f * 100.0f), sec / 60, sec % 60];
 }
 
+/* ---------------------------------------------------------------- the shaders prepared ahead (2026-12-05)
+ * Started from the Recomp menu (ios_menu.m, the game held behind it): nvn_vk_m4.c warm_main has Metal compile every fragment
+ * stage of the cache, an hour or two. A screen over the menu shows how far it is; it goes on with the screen locked or the
+ * app in the background: a silent sound keeps the app running (the host's Info.plist, LiveContainer's too, has the audio
+ * background mode), and the screen is not dimmed while it runs. Stop: it resumes where it stopped next time. */
+void nvn_vk_warm_begin(void);
+void nvn_vk_warm_stop(void);
+int nvn_vk_warm_state(long long *done, long long *total);
+int nvn_vk_warm_finished(void);
+static AVAudioEngine *g_keep_engine;
+static AVAudioPlayerNode *g_keep_node;
+static NSString *g_keep_cat;
+static AVAudioSessionCategoryOptions g_keep_opt;
+static void keepalive(int on) {
+    AVAudioSession *as = AVAudioSession.sharedInstance;
+    if (on && !g_keep_engine) {
+        g_keep_cat = as.category; g_keep_opt = as.categoryOptions;
+        NSError *err = nil;
+        [as setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:&err];
+        [as setActive:YES error:&err];
+        g_keep_engine = [AVAudioEngine new];
+        g_keep_node = [AVAudioPlayerNode new];
+        AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:2];
+        [g_keep_engine attachNode:g_keep_node];
+        [g_keep_engine connect:g_keep_node to:g_keep_engine.mainMixerNode format:fmt];
+        AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:44100];
+        buf.frameLength = 44100;                       /* one second of silence, looped */
+        [g_keep_node scheduleBuffer:buf atTime:nil options:AVAudioPlayerNodeBufferLoops completionHandler:nil];
+        if (![g_keep_engine startAndReturnError:&err]) printf("ios: shader preparation: the silent sound did not start (%s): it stops in the background\n", err.localizedDescription.UTF8String);
+        else { [g_keep_node play]; printf("ios: shader preparation: a silent sound keeps the app running in the background\n"); }
+        UIApplication.sharedApplication.idleTimerDisabled = YES;
+        g_keep_on = 1;
+    } else if (!on && g_keep_engine) {
+        [g_keep_node stop]; [g_keep_engine stop];
+        g_keep_engine = nil; g_keep_node = nil;
+        NSError *err = nil;
+        if (g_keep_cat) [as setCategory:g_keep_cat withOptions:g_keep_opt error:&err];
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
+        g_keep_on = 0;
+        printf("ios: shader preparation: the silent sound stopped\n");
+    }
+    fflush(stdout);
+}
+static UIView *g_warm_view;
+static UIProgressView *g_warm_bar;
+static UILabel *g_warm_label;
+static UIButton *g_warm_btn;
+static int g_warm_shown, g_warm_over;
+@interface SMOWarmTarget : NSObject
+@end
+@implementation SMOWarmTarget
+- (void)tap:(id)sender {
+    (void)sender;
+    long long d, t;
+    if (nvn_vk_warm_state(&d, &t)) { nvn_vk_warm_stop(); [g_warm_btn setTitle:@"멈추는 중…" forState:UIControlStateNormal]; }
+    else { [g_warm_view removeFromSuperview]; g_warm_view = nil; g_warm_shown = 0; }
+}
+@end
+static SMOWarmTarget *g_warm_target;
+void ios_warm_start(void) {                        /* ios_menu.m: the menu's button */
+    if (g_warm_shown) return;
+    UIWindow *w = (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL);
+    UIView *root = w.rootViewController.view ?: w;
+    if (!root) return;
+    g_warm_view = [[UIView alloc] initWithFrame:root.bounds];
+    g_warm_view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    g_warm_view.backgroundColor = UIColor.blackColor;
+    CGFloat W = root.bounds.size.width, H = root.bounds.size.height, bw = W * 0.5;
+    UIViewAutoresizing am = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    g_warm_label = [[UILabel alloc] initWithFrame:CGRectMake(W * 0.1, H * 0.5 - 110, W * 0.8, 90)];
+    g_warm_label.textColor = UIColor.whiteColor; g_warm_label.textAlignment = NSTextAlignmentCenter; g_warm_label.numberOfLines = 4;
+    g_warm_label.font = [UIFont systemFontOfSize:15]; g_warm_label.autoresizingMask = am;
+    g_warm_bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    g_warm_bar.frame = CGRectMake((W - bw) / 2, H * 0.5, bw, 8); g_warm_bar.autoresizingMask = am;
+    g_warm_target = [SMOWarmTarget new];
+    g_warm_btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [g_warm_btn setTitle:@"중지 (다음에 이어서)" forState:UIControlStateNormal];
+    g_warm_btn.frame = CGRectMake((W - 320) / 2, H * 0.5 + 40, 320, 40); g_warm_btn.autoresizingMask = am;
+    [g_warm_btn addTarget:g_warm_target action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+    [g_warm_view addSubview:g_warm_label]; [g_warm_view addSubview:g_warm_bar]; [g_warm_view addSubview:g_warm_btn];
+    [root addSubview:g_warm_view];
+    g_warm_shown = 1; g_warm_over = 0;
+    nvn_vk_warm_begin();
+    keepalive(1);
+    printf("ios: shader preparation started from the menu\n"); fflush(stdout);
+}
+static void warm_overlay_poll(void) {              /* main thread, every 250 ms (also in the background: the main loop runs) */
+    if (!g_warm_shown) return;
+    long long d = 0, t = 0;
+    int run = nvn_vk_warm_state(&d, &t);
+    float f = t > 0 ? (float)d / (float)t : 0.0f;
+    if (run) {
+        g_warm_bar.progress = f;
+        g_warm_label.text = [NSString stringWithFormat:@"셰이더 미리 준비 중… %.1f%%  (%lld / %lld)\n화면을 잠그거나 다른 앱으로 가도 계속돼요.\n충전기에 연결해 두세요.", f * 100.0f, d, t];
+    } else if (!g_warm_over) {
+        g_warm_over = 1;
+        keepalive(0);
+        g_warm_bar.progress = f;
+        g_warm_label.text = nvn_vk_warm_finished() ? @"셰이더 준비 완료!\n처음 가는 장면의 끊김이 크게 줄어요." : [NSString stringWithFormat:@"중지했어요 (%.1f%%).\n다음에 메뉴에서 다시 누르면 이어서 해요.", f * 100.0f];
+        [g_warm_btn setTitle:@"닫기" forState:UIControlStateNormal];
+    }
+}
+
 /* ---------------------------------------------------------------- main */
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
@@ -528,7 +633,7 @@ int main(int argc, char *argv[]) {
         ios_pad_poll_main();
         uint64_t now = plat_ms64();
         if (now - last_battery >= 2000) { last_battery = now; battery_poll(); }
-        if (now - last_prep >= 250) { last_prep = now; prep_overlay_poll(); }
+        if (now - last_prep >= 250) { last_prep = now; prep_overlay_poll(); warm_overlay_poll(); }
         if (!g_game_started && g_active && now - last_check >= 1000) {      /* the files were put in meanwhile */
             last_check = now;
             if (game_files(missing, sizeof missing)) { printf("smo: the game's files are there now\n"); start_game(); }

@@ -533,7 +533,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo, int 
  * VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE), so a mesh with another stride does not make another pipeline. */
 typedef struct { uint32_t vs, fs, chanmask, sample_mask; int32_t cfmt[8], dfmt; uint8_t topo_class, ncolor, samples, poly, a2c, dclamp, logic, sshade, blend_on, pad[3]; uint8_t blend[8][8];
                  uint8_t vnb, vna, vrate[17], vpad; uint8_t vbind[16], vfmt[16]; uint16_t voff[16]; } PKey;
-typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0, dyn0 /* buffers of set 0 at dynamic offsets (dyn0_pick) */, dl0_shared /* 1: dl[0], 2: dl[1] from dl0_get */; uint64_t dynm[2] /* which of set 0's writes are dynamic */; VStage *vs, *fs, *gs /* SMO: see gs_pipe_get */; volatile int32_t state; uint8_t recorded, predicted, used, libbed, lib_how, dt_tried[2]; VkDescriptorUpdateTemplate dt[2] /* 0.2.7: set 0 and set 1 written by template (draw_prepare) */; struct Pipe *next; } Pipe;      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
+typedef struct Pipe { PKey k; VkPipeline p, p_fast; /* p_fast: the pipeline linked at once, after the optimised one took its place */ VkPipelineLayout layout; VkDescriptorSetLayout dl[2]; int nb[2], push0, dyn0 /* buffers of set 0 at dynamic offsets (dyn0_pick) */, dl0_shared /* 1: dl[0], 2: dl[1] from dl0_get */; uint64_t dynm[2] /* which of set 0's writes are dynamic */; VStage *vs, *fs, *gs /* SMO: see gs_pipe_get */; volatile int32_t state; uint8_t recorded, predicted, used, libbed, lib_how, dt_tried[2], warm /* iOS: made for Metal's cache only (warm_main) */; VkDescriptorUpdateTemplate dt[2] /* 0.2.7: set 0 and set 1 written by template (draw_prepare) */; struct Pipe *next; } Pipe;      /* libbed: linked from libraries (layout and set layouts belong to the pair library); lib_how: 0 the pair library was there, 1 compiled by this build, 2 waited for */      /* state: 0 queued for a worker, 1 being made, 2 made */
 static Pipe *g_pipes[1024];
 static VkShaderModule g_gs_dbg_fs;                 /* SMO_VK_GS_DEBUG=3 (gs_pipe_get): the fragment stage of draws with a geometry stage */
 /* SMO debug aid SMO_VK_GS_DEBUG=<mode> for the draws with a geometry stage (the lightning): 1 measures them (nvn_vk_draw.c
@@ -1060,6 +1060,12 @@ static double pipe_build(Pipe *p) {
     if (!D.has_vids) gi.pVertexInputState = &vi;
     VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
     stage_mod_put(vs); if (p->gs) stage_mod_put(p->gs); if (fs) stage_mod_put(fs);
+    if (p->warm) {                                 /* iOS: warm_main: made so that Metal compiles the stage into its cache, then let go */
+        if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL);
+        vkDestroyPipelineLayout(V.device, p->layout, NULL);
+        for (int i = 0; i < 2; i++) if (!(p->dl0_shared >> i & 1) && p->dl[i]) vkDestroyDescriptorSetLayout(V.device, p->dl[i], NULL);
+        return r == VK_SUCCESS ? 1.0 : -1.0;
+    }
     if (r != VK_SUCCESS) {
         /* Android port: a pipeline the driver refuses no longer stops the game (Adreno 750 answered VK_ERROR_UNKNOWN for one
          * of Cap Kingdom's first: the game stopped as the level loaded). The draws that need it are left out (draw_prepare)
@@ -1097,6 +1103,144 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
     if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
 }
+
+/* ---- iOS (2026-12-05): THE SHADERS PREPARED AHEAD, for Metal's cache (after the Bayonetta 3 port, Witch-Time-iOS "warm").
+ * MoltenVK has Metal compile a stage when a pipeline with it is made: ~250 ms for a fragment stage's text the first time, then
+ * ~25-40 ms of code generation for another pass. Metal keeps what it compiled in its cache across runs, so a pipeline made
+ * with each fragment stage of the cache (stage/1_*.st) for the passes the game draws with most (pipes.bin) leaves a first use
+ * in play only the short part. Run from the Recomp menu (the game held), one compile at a time (Metal compiles one text at a
+ * time whatever the threads), on and on in the background (the app kept awake: ios_app.m), resumed where it stopped
+ * (warm_done.txt), done again after an iOS update (Metal empties its cache then: the marker holds the system's build). */
+#ifdef SMO_IOS
+#include <dirent.h>
+#include <sys/sysctl.h>
+#define WARM_NPASS 3
+static volatile int g_warm_run, g_warm_stop;
+static volatile int64_t g_warm_i, g_warm_total, g_warm_fail;
+static int64_t g_warm_t0;
+static char g_warm_os[64];
+static VStage *g_warm_vs[256]; static int g_warm_nvs;
+static PKey g_warm_pass[WARM_NPASS]; static int g_warm_npass;
+static const char *warm_osver(void) {
+    if (!g_warm_os[0]) { size_t len = sizeof g_warm_os - 1; if (sysctlbyname("kern.osversion", g_warm_os, &len, NULL, 0) != 0) strcpy(g_warm_os, "unknown"); }
+    return g_warm_os;
+}
+static int warm_pk_cmp(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+static void warm_passes(void) {                    /* the pass states the game drew with most (pipes.bin), depth-only first if any */
+    typedef struct { PKey k; int n; } PC;
+    PC *pc = calloc(512, sizeof *pc); int npc = 0;
+    FILE *fp = fopen(vkc_file("pipes.bin"), "rb");
+    PipeRec r;
+    while (fp && fread(&r, sizeof r, 1, fp) == 1) {
+        if (r.magic != PIPEREC_MAGIC || r.compute || !r.fs_h) continue;
+        PKey k = r.k;
+        k.vs = k.fs = 0; k.topo_class = 2; k.sshade = 0;
+        memset(&k.vnb, 0, sizeof k - offsetof(PKey, vnb));
+        int i;
+        for (i = 0; i < npc; i++) if (!memcmp(&pc[i].k, &k, sizeof k)) { pc[i].n++; break; }
+        if (i == npc && npc < 512) { pc[npc].k = k; pc[npc].n = 1; npc++; }
+    }
+    if (fp) fclose(fp);
+    g_warm_npass = 0;
+    int used[512] = {0};
+    for (int want0 = 1; want0 >= 0 && g_warm_npass < WARM_NPASS; want0--) {      /* first the most used pass without a colour target (the stage's other text), then the most used ones */
+        for (;;) {
+            int best = -1;
+            for (int i = 0; i < npc; i++) if (!used[i] && (!want0 || pc[i].k.ncolor == 0) && (best < 0 || pc[i].n > pc[best].n)) best = i;
+            if (best < 0) break;
+            used[best] = 1; g_warm_pass[g_warm_npass++] = pc[best].k;
+            if (want0 || g_warm_npass >= WARM_NPASS) break;
+        }
+    }
+    for (int i = 0; i < g_warm_npass; i++) printf("nvn_vk_warm: pass %d: %d colour (format %d), depth format %d, blending %s\n", i, g_warm_pass[i].ncolor, g_warm_pass[i].cfmt[0], g_warm_pass[i].dfmt, g_warm_pass[i].blend_on ? "on" : "off");
+    free(pc);
+}
+static VStage *warm_vs_for(uint32_t in_attr) {     /* a vertex stage that writes exactly what the fragment stage reads */
+    for (int i = 0; i < g_warm_nvs; i++) if (g_warm_vs[i]->out_attr == in_attr) return g_warm_vs[i];
+    if (g_warm_nvs == 256) return NULL;
+    char src[3000], *d = src;
+    d += sprintf(d, "#version 450\n");
+    for (unsigned n = 0; n < 32; n++) if (in_attr >> n & 1) d += sprintf(d, "layout(location = %u) out vec4 out_attr%u;\n", n, n);
+    d += sprintf(d, "void main() {\n    gl_Position = vec4(0.0);\n");
+    for (unsigned n = 0; n < 32; n++) if (in_attr >> n & 1) d += sprintf(d, "    out_attr%u = vec4(0.0);\n", n);
+    sprintf(d, "}\n");
+    uint64_t h;
+    VStage *vs = calloc(1, sizeof *vs);
+    vs->out_attr = in_attr; vs->ok = 1; vs->state = 2; vs->temp = 1; vs->stage = 0;
+    vs->mod = module_from_glsl(0, src, "a vertex stage for the shaders prepared ahead", &h, NULL);
+    if (!vs->mod) { free(vs); return NULL; }
+    g_warm_vs[g_warm_nvs++] = vs;
+    return vs;
+}
+static void warm_main(void *arg) {
+    (void)arg;
+    uint64_t *vh = NULL; int n = 0, cap = 0;
+    char dir[300]; snprintf(dir, sizeof dir, "%s/stage", vkc_dir());
+    DIR *dd = opendir(dir);
+    struct dirent *e;
+    while (dd && (e = readdir(dd))) {
+        if (e->d_name[0] != '1' || e->d_name[1] != '_') continue;
+        if (n == cap) vh = realloc(vh, (size_t)(cap = cap ? cap * 2 : 4096) * sizeof *vh);
+        vh[n++] = strtoull(e->d_name + 2, NULL, 16);
+    }
+    if (dd) closedir(dd);
+    qsort(vh, (size_t)n, sizeof *vh, warm_pk_cmp);    /* the same order in every run: a run resumed finds its first part done */
+    warm_passes();
+    int64_t start = 0;
+    {   FILE *f = fopen(vkc_file("warm_done.txt"), "rb"); char os[64] = ""; long long i = 0; int nn = 0;
+        if (f) { if (fscanf(f, "%63s %lld %d", os, &i, &nn) == 3 && !strcmp(os, warm_osver()) && nn == n) start = i; fclose(f); } }
+    g_warm_total = (int64_t)n * (g_warm_npass ? g_warm_npass : 1);
+    g_warm_i = start;
+    printf("nvn_vk_warm: %d fragment stages x %d passes = %lld compiles by Metal, from %lld (iOS %s)\n", n, g_warm_npass, (long long)g_warm_total, (long long)start, warm_osver());
+    fflush(stdout);
+    int64_t last_save = tk();
+    for (int64_t i = start; i < g_warm_total && !g_warm_stop && g_warm_npass; i++) {
+        int pass = (int)(i / n);
+        uint64_t h1 = vh[i % n];
+        StageRec r; VkShaderModule mod;
+        g_warm_i = i;
+        if (!stage_rec_read(1, h1, &r) || !(mod = module_from_spv(r.spv))) { g_warm_fail++; continue; }
+        VStage fs; memset(&fs, 0, sizeof fs);
+        vstage_from_rec(&fs, &r, h1, mod);
+        fs.stage = 1; fs.state = 2; fs.ok = 1; fs.temp = 1; fs.mod = mod;
+        VStage *vs = warm_vs_for(fs.in_attr);
+        if (vs) {
+            Pipe p; memset(&p, 0, sizeof p);
+            p.k = g_warm_pass[pass]; p.k.topo_class = 2; p.vs = vs; p.fs = &fs; p.warm = 1;
+            if (pipe_build(&p) < 0) g_warm_fail++;
+        } else g_warm_fail++;
+        vkDestroyShaderModule(V.device, mod, NULL);
+        if ((double)(tk() - last_save) > 10.0 * (double)plat_qpf()) {      /* every 10 s: where to resume */
+            last_save = tk();
+            FILE *f = fopen(vkc_file("warm_done.txt"), "wb"); if (f) { fprintf(f, "%s %lld %d\n", warm_osver(), (long long)i, n); fclose(f); }
+            static int64_t said; if (i - said >= 2000) { said = i; printf("nvn_vk_warm: %lld of %lld (%.0f s)\n", (long long)i, (long long)g_warm_total, (double)(tk() - g_warm_t0) / (double)plat_qpf()); fflush(stdout); }
+        }
+    }
+    int done = !g_warm_stop;
+    {   FILE *f = fopen(vkc_file("warm_done.txt"), "wb"); if (f) { fprintf(f, "%s %lld %d\n", warm_osver(), (long long)(done ? g_warm_total : g_warm_i), n); fclose(f); } }
+    printf("nvn_vk_warm: %s: %lld of %lld compiles, %lld failed, %.0f s\n", done ? "FINISHED" : "stopped", (long long)(done ? g_warm_total : g_warm_i), (long long)g_warm_total, (long long)g_warm_fail, (double)(tk() - g_warm_t0) / (double)plat_qpf());
+    fflush(stdout);
+    if (done) g_warm_i = g_warm_total;
+    free(vh);
+    g_warm_run = 0;
+}
+/* the Recomp menu (ios_menu.m, ios_app.m) */
+void nvn_vk_warm_begin(void) {
+    if (g_warm_run) return;
+    g_warm_stop = 0; g_warm_run = 1; g_warm_fail = 0; g_warm_i = 0; g_warm_total = 0; g_warm_t0 = tk();
+    plat_thread_start(warm_main, NULL, 8u << 20, "shader prep");
+}
+void nvn_vk_warm_stop(void) { g_warm_stop = 1; }
+int nvn_vk_warm_state(long long *done, long long *total) {      /* 1 running; *done / *total */
+    *done = g_warm_i; *total = g_warm_total;
+    return g_warm_run;
+}
+int nvn_vk_warm_finished(void) {                   /* 1: done for this iOS build */
+    FILE *f = fopen(vkc_file("warm_done.txt"), "rb"); char os[64] = ""; long long i = 0; int nn = 0, ok = 0;
+    if (f) { if (fscanf(f, "%63s %lld %d", os, &i, &nn) == 3 && !strcmp(os, warm_osver()) && nn > 0 && i >= (long long)nn * WARM_NPASS) ok = 1; fclose(f); }
+    return ok;
+}
+#endif
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
 typedef struct { PKey k; int uses; } Sig;          /* k with vs = fs = 0, triangles, no sample shading */
