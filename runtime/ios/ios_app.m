@@ -558,6 +558,33 @@ static int g_warm_shown, g_warm_over;
 @end
 static SMOWarmTarget *g_warm_target;
 static void warm_overlay_poll(void);
+/* Metal's shader cache, how big (2026-12-05: the preparation's size): the folders com.apple.metal under the process's own cache
+ * folder (confstr: the real one, the host's inside LiveContainer) and under NSCachesDirectory (the guest's), walked on a
+ * queue of its own every 10 minutes while the preparation runs. */
+#include <fts.h>
+static long long dir_bytes(const char *path) {
+    char *pv[2] = {(char *)path, NULL}; long long n = 0;
+    FTS *ft = fts_open(pv, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
+    if (!ft) return -1;
+    FTSENT *e;
+    while ((e = fts_read(ft))) if (e->fts_info == FTS_F && e->fts_statp) n += (long long)e->fts_statp->st_blocks * 512;
+    fts_close(ft);
+    return n;
+}
+static void metal_cache_log(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        char real[1024] = ""; confstr(_CS_DARWIN_USER_CACHE_DIR, real, sizeof real);
+        NSString *a = [[NSString stringWithUTF8String:real] stringByAppendingPathComponent:@"com.apple.metal"];
+        NSString *b = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"com.apple.metal"];
+        long long na = dir_bytes(a.UTF8String), nb = [a isEqualToString:b] ? 0 : dir_bytes(b.UTF8String);
+        long long d = 0, t = 0; nvn_vk_warm_state(&d, &t);
+        long long all = (na > 0 ? na : 0) + (nb > 0 ? nb : 0);
+        printf("ios: Metal's shader cache: %.1f MB (%s: %.1f MB; %s: %.1f MB); shader preparation %lld of %lld%s\n", all / 1048576.0,
+               a.UTF8String, na / 1048576.0, b.UTF8String, nb / 1048576.0, d, t,
+               d > 0 && t > 0 ? [NSString stringWithFormat:@", about %.1f GB at the end at this rate", all / 1073741824.0 * (double)t / (double)d].UTF8String : "");
+        fflush(stdout);
+    });
+}
 static void warm_timer_start(void) {               /* a timer of its own on the main queue (the Bayonetta 3 port): the progress reaches iOS whatever SDL's loop does in the background */
     static dispatch_source_t tm;
     if (tm) return;
@@ -571,6 +598,7 @@ static void warm_timer_start(void) {               /* a timer of its own on the 
         task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &c);
         long long fp = (long long)(vi.phys_footprint >> 20), d = 0, t = 0;
         int run = nvn_vk_warm_state(&d, &t);
+        { static int m; if (run && (m++ % 600) == 30) metal_cache_log(); }      /* 30 s in, then every 10 minutes */
         if (run && (last < 0 || fp - last >= 150 || last - fp >= 150 || ++n % 60 == 0)) {
             printf("ios: memory: %lld MB, %lld MB left before iOS ends the app; shader preparation %lld of %lld\n", fp, (long long)(os_proc_available_memory() >> 20), d, t);
             fflush(stdout); last = fp;
