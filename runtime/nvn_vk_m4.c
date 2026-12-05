@@ -1174,6 +1174,35 @@ static VStage *warm_vs_for(uint32_t in_attr) {     /* a vertex stage that writes
     g_warm_vs[g_warm_nvs++] = vs;
     return vs;
 }
+/* The stage records of earlier builds (every stage kind; a whole record whose magic is another build's; one being written now,
+ * shorter or of this build, is kept) are removed: at the preparation's start, and once a build at the app's start. */
+static void warm_clean_old(void) {
+    char dir[300]; snprintf(dir, sizeof dir, "%s/stage", vkc_dir());
+    int gone = 0; long long bytes = 0;
+    DIR *d2 = opendir(dir); struct dirent *e2;
+    while (d2 && (e2 = readdir(d2))) {
+        size_t L = strlen(e2->d_name);
+        if (L < 5 || strcmp(e2->d_name + L - 3, ".st") || e2->d_name[1] != '_') continue;
+        char path[600]; snprintf(path, sizeof path, "%s/%s", dir, e2->d_name);
+        FILE *f = fopen(path, "rb"); uint32_t magic = 0; long sz = 0;
+        if (!f) continue;
+        if (fread(&magic, 4, 1, f) != 1) magic = STAGEREC_MAGIC;
+        fseek(f, 0, SEEK_END); sz = ftell(f); fclose(f);
+        if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2) { if (!remove(path)) { gone++; bytes += sz; } }
+    }
+    if (d2) closedir(d2);
+    printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone, bytes / 1048576.0);
+    fflush(stdout);
+}
+static void warm_clean_main(void *arg) {
+    (void)arg;
+    char mk[64]; snprintf(mk, sizeof mk, "old_removed_%u.txt", (unsigned)STAGEREC_MAGIC);
+    FILE *f = fopen(vkc_file(mk), "rb");
+    if (f) { fclose(f); return; }
+    warm_clean_old();
+    if ((f = fopen(vkc_file(mk), "wb"))) fclose(f);
+}
+void nvn_vk_clean_old_start(void) { plat_thread_start(warm_clean_main, NULL, 1u << 20, "old records"); }      /* prewarm_start */
 /* One compile: 0 done, else why it failed (1 record, 2 SPIR-V, 3 vertex stage, 4 pipeline refused). */
 static int warm_one(uint64_t h1, int pass) {
     static int nsaid;
@@ -1218,22 +1247,7 @@ static void warm_main(void *arg) {
         for (int i = 0; i < n; i++) { if (stage_rec_read(1, vh[i], &r)) vh[kept++] = vh[i]; else old++; }
         printf("nvn_vk_warm: %d fragment stage records of this build, %d of earlier builds left out (not readable by this one)\n", kept, old);
         n = kept;
-        /* and the records of earlier builds (every stage kind) are removed: a whole record whose magic is another build's.
-         * One being written now (shorter, or this build's magic) is kept. */
-        int gone = 0; long long bytes = 0;
-        DIR *d2 = opendir(dir); struct dirent *e2;
-        while (d2 && (e2 = readdir(d2))) {
-            size_t L = strlen(e2->d_name);
-            if (L < 5 || strcmp(e2->d_name + L - 3, ".st") || e2->d_name[1] != '_') continue;
-            char path[600]; snprintf(path, sizeof path, "%s/%s", dir, e2->d_name);
-            FILE *f = fopen(path, "rb"); uint32_t magic = 0; long sz = 0;
-            if (!f) continue;
-            if (fread(&magic, 4, 1, f) != 1) magic = STAGEREC_MAGIC;
-            fseek(f, 0, SEEK_END); sz = ftell(f); fclose(f);
-            if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2) { if (!remove(path)) { gone++; bytes += sz; } }
-        }
-        if (d2) closedir(d2);
-        printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone, bytes / 1048576.0);
+        warm_clean_old();
     }
     qsort(vh, (size_t)n, sizeof *vh, warm_pk_cmp);    /* the same order in every run: a run resumed finds its first part done */
     warm_passes();
@@ -2298,6 +2312,9 @@ static void prewarm_start(void) {
     plat_mutex_init(&g_sh_lock); plat_mutex_init(&g_gpl_lock); plat_mutex_init(&g_dl0_lock);
     plat_cond_init(&g_sh_cv); plat_cond_init(&g_jq_cv);
     plat_mkdirs(vkc_dir()); plat_mkdirs(vkc_file("spv")); plat_mkdirs(vkc_file("stage"));
+#ifdef SMO_IOS
+    nvn_vk_clean_old_start();                      /* 2026-12-05: the stage records of earlier builds, once a build, on a thread of its own */
+#endif
     var_index_load();
     if (getenv("SMO_VK_CACHE")) printf("nvn_vk: cache folder %s (SMO_VK_CACHE)\n", vkc_dir());
     first_prep_init();
