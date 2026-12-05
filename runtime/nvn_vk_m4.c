@@ -1218,6 +1218,22 @@ static void warm_main(void *arg) {
         for (int i = 0; i < n; i++) { if (stage_rec_read(1, vh[i], &r)) vh[kept++] = vh[i]; else old++; }
         printf("nvn_vk_warm: %d fragment stage records of this build, %d of earlier builds left out (not readable by this one)\n", kept, old);
         n = kept;
+        /* and the records of earlier builds (every stage kind) are removed: a whole record whose magic is another build's.
+         * One being written now (shorter, or this build's magic) is kept. */
+        int gone = 0; long long bytes = 0;
+        DIR *d2 = opendir(dir); struct dirent *e2;
+        while (d2 && (e2 = readdir(d2))) {
+            size_t L = strlen(e2->d_name);
+            if (L < 5 || strcmp(e2->d_name + L - 3, ".st") || e2->d_name[1] != '_') continue;
+            char path[600]; snprintf(path, sizeof path, "%s/%s", dir, e2->d_name);
+            FILE *f = fopen(path, "rb"); uint32_t magic = 0; long sz = 0;
+            if (!f) continue;
+            if (fread(&magic, 4, 1, f) != 1) magic = STAGEREC_MAGIC;
+            fseek(f, 0, SEEK_END); sz = ftell(f); fclose(f);
+            if (magic != STAGEREC_MAGIC && sz >= (long)sizeof(StageRec) / 2) { if (!remove(path)) { gone++; bytes += sz; } }
+        }
+        if (d2) closedir(d2);
+        printf("nvn_vk_warm: %d stage records of earlier builds removed (%.1f MB)\n", gone, bytes / 1048576.0);
     }
     qsort(vh, (size_t)n, sizeof *vh, warm_pk_cmp);    /* the same order in every run: a run resumed finds its first part done */
     warm_passes();
