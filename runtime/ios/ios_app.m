@@ -502,40 +502,40 @@ static NSString *ctask_id(void) {
     for (NSString *i in ids) if ([i isKindOfClass:NSString.class] && [i hasSuffix:@".bgtask.shaderprep"]) return i;
     return nil;
 }
+/* The CI's SDK has no iOS 26 headers: the classes are found at run time and called through objc_msgSend. */
+#include <objc/message.h>
 static void ctask_begin(void) {
-    if (@available(iOS 26.0, *)) {
-        NSString *ident = ctask_id();
-        if (!ident) { printf("ios: shader preparation: no task identifier in Info.plist\n"); return; }
-        if (!g_ctask_registered) {
-            BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *t) {
-                BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)t;
-                ct.progress.totalUnitCount = 1000;
-                ct.expirationHandler = ^{
-                    printf("ios: shader preparation: iOS ended the background task (it goes on while the app runs, and where it was next time)\n"); fflush(stdout);
-                    dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGContinuedProcessingTask *)g_ctask setTaskCompleted:NO]; g_ctask = nil; } });
-                };
-                dispatch_async(dispatch_get_main_queue(), ^{ g_ctask = ct; });
-                printf("ios: shader preparation: the background task runs (iOS shows its progress)\n"); fflush(stdout);
-            }];
-            g_ctask_registered = 1;
-            printf("ios: shader preparation: background task %s %s\n", ident.UTF8String, ok ? "registered" : "NOT registered (LiveContainer: turn on its fix for background task identifiers)");
-        }
-        BGContinuedProcessingTaskRequest *rq = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident title:@"셰이더 준비" subtitle:@"슈퍼 마리오 오디세이"];
-        rq.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyFail;
-        NSError *err = nil;
-        BOOL ok = [BGTaskScheduler.sharedScheduler submitTaskRequest:rq error:&err];
-        printf("ios: shader preparation: background task %s%s\n", ok ? "asked for" : "refused: ", ok ? "" : err.localizedDescription.UTF8String);
-    } else printf("ios: shader preparation: no background task before iOS 26\n");
+    Class reqc = NSClassFromString(@"BGContinuedProcessingTaskRequest");
+    if (!reqc) { printf("ios: shader preparation: no continued processing task on this iOS (26 or later)\n"); fflush(stdout); return; }
+    NSString *ident = ctask_id();
+    if (!ident) { printf("ios: shader preparation: no task identifier in Info.plist\n"); fflush(stdout); return; }
+    if (!g_ctask_registered) {
+        BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *t) {
+            NSProgress *pr = [t respondsToSelector:@selector(progress)] ? ((NSProgress *(*)(id, SEL))objc_msgSend)(t, @selector(progress)) : nil;
+            pr.totalUnitCount = 1000;
+            t.expirationHandler = ^{
+                printf("ios: shader preparation: iOS ended the background task (it goes on while the app runs, and where it was next time)\n"); fflush(stdout);
+                dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGTask *)g_ctask setTaskCompleted:NO]; g_ctask = nil; } });
+            };
+            dispatch_async(dispatch_get_main_queue(), ^{ g_ctask = t; });
+            printf("ios: shader preparation: the background task runs (iOS shows its progress)\n"); fflush(stdout);
+        }];
+        g_ctask_registered = 1;
+        printf("ios: shader preparation: background task %s %s\n", ident.UTF8String, ok ? "registered" : "NOT registered (LiveContainer: turn on its fix for background task identifiers)");
+    }
+    id rq = ((id (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)([reqc alloc], NSSelectorFromString(@"initWithIdentifier:title:subtitle:"), ident, @"셰이더 준비", @"슈퍼 마리오 오디세이");
+    NSError *err = nil;
+    BOOL ok = rq && [BGTaskScheduler.sharedScheduler submitTaskRequest:(BGTaskRequest *)rq error:&err];
+    printf("ios: shader preparation: background task %s%s\n", ok ? "asked for" : "refused: ", ok ? "" : (err ? err.localizedDescription.UTF8String : "no request"));
     fflush(stdout);
 }
 static void ctask_progress(float f, int over, int ok) {
-    if (@available(iOS 26.0, *)) {
-        BGContinuedProcessingTask *ct = g_ctask;
-        if (!ct) return;
-        ct.progress.completedUnitCount = (int64_t)(f * 1000.0f);
-        [ct updateTitle:@"셰이더 준비" subtitle:[NSString stringWithFormat:@"%.1f%%", f * 100.0f]];
-        if (over) { [ct setTaskCompleted:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
-    }
+    id ct = g_ctask;
+    if (!ct) return;
+    if ([ct respondsToSelector:@selector(progress)]) ((NSProgress *(*)(id, SEL))objc_msgSend)(ct, @selector(progress)).completedUnitCount = (int64_t)(f * 1000.0f);
+    SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
+    if ([ct respondsToSelector:ut]) ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(ct, ut, @"셰이더 준비", [NSString stringWithFormat:@"%.1f%%", f * 100.0f]);
+    if (over) { [(BGTask *)ct setTaskCompleted:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
 }
 static UIView *g_warm_view;
 static UIProgressView *g_warm_bar;
