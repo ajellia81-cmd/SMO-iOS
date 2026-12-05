@@ -1330,8 +1330,12 @@ static void warm_main(void *arg) {
                 uint64_t sg = 0xcbf29ce484222325ull; int ok = 1;
                 for (int loc = 0; loc < 16; loc++) if (st.in_attr >> loc & 1) {
                     if (!g_wlay[l].fmt[loc]) { ok = 0; break; }
-                    int fc = fmt_class(g_wlay[l].fmt[loc]);
-                    sg = warm_hash(&loc, 4, sg); sg = warm_hash(&fc, 4, sg); sg = warm_hash(&g_wlay[l].rate[g_wlay[l].bind[loc]], 1, sg);
+                    /* MoltenVK tells SPIRV-Cross of a vertex input only whether it is an 8- or 16-bit integer (and its sign:
+                     * Metal converts no signedness); everything else Metal's vertex fetch does. 410,080 vertex jobs by the full
+                     * class, a few per stage by this. */
+                    int fc = fmt_class(g_wlay[l].fmt[loc]), vc = 0;
+                    if (fc < 1000) { int b = (fc >> 2) & 3, k = fc & 3; if (b <= 1 && k) vc = 1 + b * 2 + (k - 1); }
+                    sg = warm_hash(&loc, 4, sg); sg = warm_hash(&vc, 4, sg);
                 }
                 sg = warm_hash(&g_wlay[l].topo, 1, sg);
                 if (!ok) continue;
