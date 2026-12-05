@@ -19,6 +19,7 @@
 #import <CoreMotion/CoreMotion.h>
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
+#import <BackgroundTasks/BackgroundTasks.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_metal.h>
@@ -489,6 +490,53 @@ static void keepalive(int on) {
     }
     fflush(stdout);
 }
+/* iOS 26: a BGContinuedProcessingTask, the system's own way to finish work the user started after the app leaves the screen
+ * (a progress line on the lock screen). The identifier is declared in Info.plist (BGTaskSchedulerPermittedIdentifiers,
+ * <bundle id>.bgtask.shaderprep); inside LiveContainer its "fix background task identifiers" setting maps it to the host's
+ * com.kdt.livecontainer.bgtask.* (TweakLoader/BackgroundTasks.m). If iOS refuses it, the silent sound above still keeps the
+ * app running, and a stopped preparation goes on where it was. */
+static id g_ctask;                                    /* BGContinuedProcessingTask, while it runs */
+static int g_ctask_registered;
+static NSString *ctask_id(void) {
+    NSArray *ids = NSBundle.mainBundle.infoDictionary[@"BGTaskSchedulerPermittedIdentifiers"];
+    for (NSString *i in ids) if ([i isKindOfClass:NSString.class] && [i hasSuffix:@".bgtask.shaderprep"]) return i;
+    return nil;
+}
+static void ctask_begin(void) {
+    if (@available(iOS 26.0, *)) {
+        NSString *ident = ctask_id();
+        if (!ident) { printf("ios: shader preparation: no task identifier in Info.plist\n"); return; }
+        if (!g_ctask_registered) {
+            BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:nil launchHandler:^(BGTask *t) {
+                BGContinuedProcessingTask *ct = (BGContinuedProcessingTask *)t;
+                ct.progress.totalUnitCount = 1000;
+                ct.expirationHandler = ^{
+                    printf("ios: shader preparation: iOS ended the background task (it goes on while the app runs, and where it was next time)\n"); fflush(stdout);
+                    dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGContinuedProcessingTask *)g_ctask setTaskCompleted:NO]; g_ctask = nil; } });
+                };
+                dispatch_async(dispatch_get_main_queue(), ^{ g_ctask = ct; });
+                printf("ios: shader preparation: the background task runs (iOS shows its progress)\n"); fflush(stdout);
+            }];
+            g_ctask_registered = 1;
+            printf("ios: shader preparation: background task %s %s\n", ident.UTF8String, ok ? "registered" : "NOT registered (LiveContainer: turn on its fix for background task identifiers)");
+        }
+        BGContinuedProcessingTaskRequest *rq = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident title:@"셰이더 준비" subtitle:@"슈퍼 마리오 오디세이"];
+        rq.strategy = BGContinuedProcessingTaskRequestSubmissionStrategyFail;
+        NSError *err = nil;
+        BOOL ok = [BGTaskScheduler.sharedScheduler submitTaskRequest:rq error:&err];
+        printf("ios: shader preparation: background task %s%s\n", ok ? "asked for" : "refused: ", ok ? "" : err.localizedDescription.UTF8String);
+    } else printf("ios: shader preparation: no background task before iOS 26\n");
+    fflush(stdout);
+}
+static void ctask_progress(float f, int over, int ok) {
+    if (@available(iOS 26.0, *)) {
+        BGContinuedProcessingTask *ct = g_ctask;
+        if (!ct) return;
+        ct.progress.completedUnitCount = (int64_t)(f * 1000.0f);
+        [ct updateTitle:@"셰이더 준비" subtitle:[NSString stringWithFormat:@"%.1f%%", f * 100.0f]];
+        if (over) { [ct setTaskCompleted:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
+    }
+}
 static UIView *g_warm_view;
 static UIProgressView *g_warm_bar;
 static UILabel *g_warm_label;
@@ -530,6 +578,7 @@ void ios_warm_start(void) {                        /* ios_menu.m: the menu's but
     g_warm_shown = 1; g_warm_over = 0;
     nvn_vk_warm_begin();
     keepalive(1);
+    ctask_begin();
     printf("ios: shader preparation started from the menu\n"); fflush(stdout);
 }
 static void warm_overlay_poll(void) {              /* main thread, every 250 ms (also in the background: the main loop runs) */
@@ -540,9 +589,11 @@ static void warm_overlay_poll(void) {              /* main thread, every 250 ms 
     if (run) {
         g_warm_bar.progress = f;
         g_warm_label.text = [NSString stringWithFormat:@"셰이더 미리 준비 중… %.1f%%  (%lld / %lld)\n화면을 잠그거나 다른 앱으로 가도 계속돼요.\n충전기에 연결해 두세요.", f * 100.0f, d, t];
+        ctask_progress(f, 0, 0);
     } else if (!g_warm_over) {
         g_warm_over = 1;
         keepalive(0);
+        ctask_progress(f, 1, nvn_vk_warm_finished());
         g_warm_bar.progress = f;
         g_warm_label.text = nvn_vk_warm_finished() ? @"셰이더 준비 완료!\n처음 가는 장면의 끊김이 크게 줄어요." : [NSString stringWithFormat:@"중지했어요 (%.1f%%).\n다음에 메뉴에서 다시 누르면 이어서 해요.", f * 100.0f];
         [g_warm_btn setTitle:@"닫기" forState:UIControlStateNormal];

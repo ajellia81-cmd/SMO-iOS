@@ -7,6 +7,11 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>io.github.ajellia81cmd.smo.bgtask.shaderprep</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>

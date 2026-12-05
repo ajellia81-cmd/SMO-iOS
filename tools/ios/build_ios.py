@@ -65,7 +65,7 @@ WINDOWS_ONLY = {'smo_guide.c', 'nnmovie_mf.c', 'nnpad_sdl.c', 'vk_glslang_shim.c
 ANDROID_SHARED = ['android/android_movie.c', 'android/vk_shaderc_android.c']     # built for iOS unchanged (runtime/ios/compat)
 GEN_SOURCES = ['sdkdata.c', 'sdklift_gen.c']
 FRAMEWORKS = ['Metal', 'QuartzCore', 'IOSurface', 'UIKit', 'Foundation', 'CoreGraphics', 'GameController', 'CoreHaptics',
-              'AVFoundation', 'CoreMedia', 'CoreVideo', 'CoreMotion', 'AudioToolbox', 'CoreAudio', 'UniformTypeIdentifiers',
+              'AVFoundation', 'BackgroundTasks', 'CoreMedia', 'CoreVideo', 'CoreMotion', 'AudioToolbox', 'CoreAudio', 'UniformTypeIdentifiers',
               'IOKit', 'CoreBluetooth', 'Security']
 
 
