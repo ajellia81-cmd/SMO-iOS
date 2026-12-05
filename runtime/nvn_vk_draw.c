@@ -6845,16 +6845,6 @@ swap: ;
     }
     int ok = V.swapchain || swapchain_create();
     plat_atomic_inc(&g_wd_try);
-#ifdef SMO_IOS
-    if (!progress) {                               /* 2026-12-05: a frame that left a draw without depth out is submitted, not shown (nvn_vk_m4.c) */
-        if (g_frame_unshown) {
-            g_unshown_run++; g_unshown_frames++;
-            if (g_unshown_run == 1) { static int nl; if (nl++ < 40) printf("nvn_vk_skip: frame %lld: a post or layout pipeline was not ready: the last picture stays up while it is made (%lld such frames so far)\n", (long long)frame, (long long)g_unshown_frames); }
-            ok = 0;
-        } else g_unshown_run = 0;
-        g_frame_unshown = 0;
-    }
-#endif
     if (ok) {
         g_wd_where = 2;
         { int64_t t0 = tk(); r = vkAcquireNextImageKHR(V.device, V.swapchain, 1000000000ull, acq, NULL, &index); g_ptm[progress == 3 ? 5 : 1] += tk() - t0; }
