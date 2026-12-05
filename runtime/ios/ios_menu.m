@@ -172,7 +172,7 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     [_rows addObject:[self button:@"Exit" action:^(MenuRow *r) { [me twoPress:r go:^{ [me leave:YES]; }]; }]];
     {   /* 2026-12-05: the shaders prepared ahead (ios_app.m ios_warm_start, nvn_vk_m4.c warm_main) */
         int nvn_vk_warm_finished(void); void ios_warm_start(void);
-        NSString *t = nvn_vk_warm_finished() ? @"Prepare shaders (done)" : @"Prepare shaders (1-2 hours)";
+        NSString *t = nvn_vk_warm_finished() ? @"Prepare shaders (done)" : @"Prepare shaders (hours, in the background)";
         [_rows addObject:[self button:t action:^(MenuRow *r) { (void)r; ios_warm_start(); }]];
     }
     [_rows addObject:[self header:@"Graphics"]];
