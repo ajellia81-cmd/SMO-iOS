@@ -616,7 +616,10 @@ static void warm_overlay_poll(void) {              /* main thread, every 250 ms 
         keepalive(0);
         ctask_progress(f, 1, nvn_vk_warm_finished());
         g_warm_bar.progress = f;
-        g_warm_label.text = nvn_vk_warm_finished() ? @"셰이더 준비 완료!\n처음 가는 장면의 끊김이 크게 줄어요." : [NSString stringWithFormat:@"중지했어요 (%.1f%%).\n다음에 메뉴에서 다시 누르면 이어서 해요.", f * 100.0f];
+        long long nvn_vk_warm_left(void), left = nvn_vk_warm_left();
+        g_warm_label.text = nvn_vk_warm_finished() ? @"셰이더 준비 완료! (실패 0개)\n처음 가는 장면의 끊김이 크게 줄어요." :
+                            left > 0 ? [NSString stringWithFormat:@"끝났지만 %lld개가 실패했어요.\nlog.txt를 보내 주세요.", left] :
+                            [NSString stringWithFormat:@"중지했어요 (%.1f%%).\n다음에 메뉴에서 다시 누르면 이어서 해요.", f * 100.0f];
         [g_warm_btn setTitle:@"닫기" forState:UIControlStateNormal];
     }
 }

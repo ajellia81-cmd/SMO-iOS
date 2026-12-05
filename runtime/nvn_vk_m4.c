@@ -1118,7 +1118,7 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
 #include <sys/sysctl.h>
 #define WARM_NPASS 3
 static volatile int g_warm_run, g_warm_stop;
-static volatile int64_t g_warm_i, g_warm_total, g_warm_fail;
+static volatile int64_t g_warm_i, g_warm_total, g_warm_fail, g_warm_left = -1;
 static int64_t g_warm_t0;
 static char g_warm_os[64];
 static VStage *g_warm_vs[256]; static int g_warm_nvs;
@@ -1174,6 +1174,31 @@ static VStage *warm_vs_for(uint32_t in_attr) {     /* a vertex stage that writes
     g_warm_vs[g_warm_nvs++] = vs;
     return vs;
 }
+/* One compile: 0 done, else why it failed (1 record, 2 SPIR-V, 3 vertex stage, 4 pipeline refused). */
+static int warm_one(uint64_t h1, int pass) {
+    static int nsaid;
+    StageRec r; VkShaderModule mod;
+    if (!stage_rec_read(1, h1, &r)) { if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: its record could not be read\n", (unsigned long long)h1); return 1; }
+    if (!(mod = module_from_spv(r.spv))) { if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no SPIR-V file %016llx\n", (unsigned long long)h1, (unsigned long long)r.spv); return 2; }
+    VStage fs; memset(&fs, 0, sizeof fs);
+    vstage_from_rec(&fs, &r, h1, mod);
+    fs.stage = 1; fs.state = 2; fs.ok = 1; fs.temp = 1; fs.mod = mod;
+    int why = 0;
+    VStage *vs = warm_vs_for(fs.in_attr);
+    if (vs) {
+        Pipe p; memset(&p, 0, sizeof p);
+        p.k = g_warm_pass[pass]; p.k.topo_class = 2; p.vs = vs; p.fs = &fs; p.warm = 1;
+        if (pipe_build(&p) < 0) { why = 4; if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx (pass %d, inputs %x, %d samplers, SPIR-V %016llx): the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, fs.in_attr, fs.nsmp, (unsigned long long)r.spv, g_warm_last_r); }
+    } else { why = 3; if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no vertex stage for its inputs %x\n", (unsigned long long)h1, fs.in_attr); }
+    vkDestroyShaderModule(V.device, mod, NULL);
+    return why;
+}
+/* Progress: cache/vk/warm_done2.txt "<iOS build> <next index> <stages> <failed left>" (warm_done.txt of the first builds is not
+ * read: those runs did not list their failures, so the list is gone through again; what Metal has cached passes in ~13 ms).
+ * Failures: cache/vk/warm_failed.txt "<stage> <pass> <why>", tried again at the end; done only when none is left. */
+static void warm_save(int64_t i, int n, int64_t left) {
+    FILE *f = fopen(vkc_file("warm_done2.txt"), "wb"); if (f) { fprintf(f, "%s %lld %d %lld\n", warm_osver(), (long long)i, n, (long long)left); fclose(f); }
+}
 static void warm_main(void *arg) {
     (void)arg;
     uint64_t *vh = NULL; int n = 0, cap = 0;
@@ -1189,42 +1214,60 @@ static void warm_main(void *arg) {
     qsort(vh, (size_t)n, sizeof *vh, warm_pk_cmp);    /* the same order in every run: a run resumed finds its first part done */
     warm_passes();
     int64_t start = 0;
-    {   FILE *f = fopen(vkc_file("warm_done.txt"), "rb"); char os[64] = ""; long long i = 0; int nn = 0;
-        if (f) { if (fscanf(f, "%63s %lld %d", os, &i, &nn) == 3 && !strcmp(os, warm_osver()) && nn == n) start = i; fclose(f); } }
+    {   FILE *f = fopen(vkc_file("warm_done2.txt"), "rb"); char os[64] = ""; long long i = 0, left = 0; int nn = 0;
+        if (f) { if (fscanf(f, "%63s %lld %d %lld", os, &i, &nn, &left) == 4 && !strcmp(os, warm_osver()) && nn == n) start = i; fclose(f); } }
+    if (!start) remove(vkc_file("warm_failed.txt"));      /* from the beginning: a new list */
     g_warm_total = (int64_t)n * (g_warm_npass ? g_warm_npass : 1);
+    if (start > g_warm_total) start = g_warm_total;
     g_warm_i = start;
     printf("nvn_vk_warm: %d fragment stages x %d passes = %lld compiles by Metal, from %lld (iOS %s)\n", n, g_warm_npass, (long long)g_warm_total, (long long)start, warm_osver());
     fflush(stdout);
-    int64_t last_save = tk();
+    int64_t last_save = tk(), why[5] = {0};
     for (int64_t i = start; i < g_warm_total && !g_warm_stop && g_warm_npass; i++) {
         int pass = (int)(i / n);
         uint64_t h1 = vh[i % n];
-        StageRec r; VkShaderModule mod;
         g_warm_i = i;
-        static int64_t why[4]; static int nsaid;
-        #define WARM_FAILED(h_, pass_, w_) do { FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)(h_), (pass_), (w_)); fclose(ff); } } while (0)
-        if (!stage_rec_read(1, h1, &r)) { g_warm_fail++; why[0]++; WARM_FAILED(h1, pass, 0); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: its record could not be read\n", (unsigned long long)h1); continue; }
-        if (!(mod = module_from_spv(r.spv))) { g_warm_fail++; why[1]++; WARM_FAILED(h1, pass, 1); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no SPIR-V file %016llx\n", (unsigned long long)h1, (unsigned long long)r.spv); continue; }
-        VStage fs; memset(&fs, 0, sizeof fs);
-        vstage_from_rec(&fs, &r, h1, mod);
-        fs.stage = 1; fs.state = 2; fs.ok = 1; fs.temp = 1; fs.mod = mod;
-        VStage *vs = warm_vs_for(fs.in_attr);
-        if (vs) {
-            Pipe p; memset(&p, 0, sizeof p);
-            p.k = g_warm_pass[pass]; p.k.topo_class = 2; p.vs = vs; p.fs = &fs; p.warm = 1;
-            if (pipe_build(&p) < 0) { g_warm_fail++; why[3]++; WARM_FAILED(h1, pass, 3); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx (pass %d, inputs %x, %d samplers): the pipeline was refused (VkResult %d)\n", (unsigned long long)h1, pass, fs.in_attr, fs.nsmp, g_warm_last_r); }
-        } else { g_warm_fail++; why[2]++; WARM_FAILED(h1, pass, 2); if (nsaid++ < 8) printf("nvn_vk_warm: stage %016llx: no vertex stage for its inputs %x\n", (unsigned long long)h1, fs.in_attr); }
-        if (i % 5000 == 4999) { printf("nvn_vk_warm: failed so far: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)why[0], (long long)why[1], (long long)why[2], (long long)why[3]); fflush(stdout); }
-        vkDestroyShaderModule(V.device, mod, NULL);
+        int w = warm_one(h1, pass);
+        if (w) {
+            g_warm_fail++; why[w]++;
+            FILE *ff = fopen(vkc_file("warm_failed.txt"), "ab"); if (ff) { fprintf(ff, "%016llx %d %d\n", (unsigned long long)h1, pass, w); fclose(ff); }
+        }
+        if (i % 5000 == 4999) { printf("nvn_vk_warm: failed so far: record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld\n", (long long)why[1], (long long)why[2], (long long)why[3], (long long)why[4]); fflush(stdout); }
         if ((double)(tk() - last_save) > 10.0 * (double)plat_qpf()) {      /* every 10 s: where to resume */
             last_save = tk();
-            FILE *f = fopen(vkc_file("warm_done.txt"), "wb"); if (f) { fprintf(f, "%s %lld %d\n", warm_osver(), (long long)i, n); fclose(f); }
+            warm_save(i, n, -1);
             static int64_t said; if (i - said >= 2000) { said = i; printf("nvn_vk_warm: %lld of %lld (%.0f s)\n", (long long)i, (long long)g_warm_total, (double)(tk() - g_warm_t0) / (double)plat_qpf()); fflush(stdout); }
         }
     }
+    int64_t left = -1;
+    if (!g_warm_stop && g_warm_npass) {             /* the end: every failure of the list tried once more */
+        typedef struct { uint64_t h; int pass; } FR;
+        FR *fr = NULL; int nf = 0, cf = 0;
+        FILE *f = fopen(vkc_file("warm_failed.txt"), "rb");
+        unsigned long long h; int ps, w;
+        while (f && fscanf(f, "%llx %d %d", &h, &ps, &w) == 3) {
+            int dup = 0; for (int k = 0; k < nf; k++) if (fr[k].h == h && fr[k].pass == ps) { dup = 1; break; }
+            if (dup || ps < 0 || ps >= g_warm_npass) continue;
+            if (nf == cf) fr = realloc(fr, (size_t)(cf = cf ? cf * 2 : 256) * sizeof *fr);
+            fr[nf].h = h; fr[nf].pass = ps; nf++;
+        }
+        if (f) fclose(f);
+        int64_t why2[5] = {0};
+        FILE *o = fopen(vkc_file("warm_failed.tmp"), "wb");
+        left = 0;
+        for (int k = 0; k < nf && !g_warm_stop; k++) {
+            int w2 = warm_one(fr[k].h, fr[k].pass);
+            if (w2) { left++; why2[w2]++; if (o) fprintf(o, "%016llx %d %d\n", (unsigned long long)fr[k].h, fr[k].pass, w2); }
+        }
+        if (o) fclose(o);
+        if (g_warm_stop) left = -1;
+        else { rename(vkc_file("warm_failed.tmp"), vkc_file("warm_failed.txt")); printf("nvn_vk_warm: the %d failures tried again: %lld still fail (record %lld, SPIR-V %lld, vertex stage %lld, pipeline %lld)\n", nf, (long long)left, (long long)why2[1], (long long)why2[2], (long long)why2[3], (long long)why2[4]); }
+        free(fr);
+    }
     int done = !g_warm_stop;
-    {   FILE *f = fopen(vkc_file("warm_done.txt"), "wb"); if (f) { fprintf(f, "%s %lld %d\n", warm_osver(), (long long)(done ? g_warm_total : g_warm_i), n); fclose(f); } }
-    printf("nvn_vk_warm: %s: %lld of %lld compiles, %lld failed, %.0f s\n", done ? "FINISHED" : "stopped", (long long)(done ? g_warm_total : g_warm_i), (long long)g_warm_total, (long long)g_warm_fail, (double)(tk() - g_warm_t0) / (double)plat_qpf());
+    warm_save(done ? g_warm_total : g_warm_i, n, left);
+    g_warm_left = left;
+    printf("nvn_vk_warm: %s: %lld of %lld compiles, %lld failures in the pass, %lld left after the retry, %.0f s\n", done ? "FINISHED" : "stopped", (long long)(done ? g_warm_total : g_warm_i), (long long)g_warm_total, (long long)g_warm_fail, (long long)left, (double)(tk() - g_warm_t0) / (double)plat_qpf());
     fflush(stdout);
     if (done) g_warm_i = g_warm_total;
     free(vh);
@@ -1241,11 +1284,12 @@ int nvn_vk_warm_state(long long *done, long long *total) {      /* 1 running; *d
     *done = g_warm_i; *total = g_warm_total;
     return g_warm_run;
 }
-int nvn_vk_warm_finished(void) {                   /* 1: done for this iOS build */
-    FILE *f = fopen(vkc_file("warm_done.txt"), "rb"); char os[64] = ""; long long i = 0; int nn = 0, ok = 0;
-    if (f) { if (fscanf(f, "%63s %lld %d", os, &i, &nn) == 3 && !strcmp(os, warm_osver()) && nn > 0 && i >= (long long)nn * WARM_NPASS) ok = 1; fclose(f); }
+int nvn_vk_warm_finished(void) {                   /* 1: done for this iOS build, no failure left */
+    FILE *f = fopen(vkc_file("warm_done2.txt"), "rb"); char os[64] = ""; long long i = 0, left = -1; int nn = 0, ok = 0;
+    if (f) { if (fscanf(f, "%63s %lld %d %lld", os, &i, &nn, &left) == 4 && !strcmp(os, warm_osver()) && nn > 0 && i >= (long long)nn * WARM_NPASS && left == 0) ok = 1; fclose(f); }
     return ok;
 }
+long long nvn_vk_warm_left(void) { return g_warm_left; }      /* failures left after the last run's retry (-1: not known) */
 #endif
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
