@@ -1270,6 +1270,42 @@ static int warm_job(const WJob *j) {               /* 0 done, else why it failed
     vkDestroyShaderModule(V.device, mod, NULL);
     return why;
 }
+/* The vertex inputs a stage's SPIR-V declares as integers (a bit per location). A float input fed an 8/16-bit integer
+ * format is refused by MoltenVK ("Vertex attribute type mismatch between host and shader": the 2,411 failures of the first
+ * full run, all vertex jobs): the game never draws so, so such a layout is no job. */
+static uint32_t spv_int_inputs(uint64_t h) {
+    char path[128]; snprintf(path, sizeof path, "%s/spv/%016llx.spv", vkc_dir(), (unsigned long long)h);
+    FILE *fp = fopen(path, "rb"); if (!fp) return 0;
+    fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint32_t *w = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
+    uint32_t mask = 0;
+    if (w && fread(w, 1, (size_t)n, fp) == (size_t)n && w[0] == 0x07230203) {
+        uint32_t nw = (uint32_t)(n / 4), bound = w[3];
+        if (bound < 1u << 22) {
+            int32_t *loc = malloc(bound * 4); uint8_t *kind = calloc(bound, 1); uint32_t *ref = calloc(bound, 4);      /* kind: 1 int, 2 float, 3 vector, 4 pointer (input) */
+            for (uint32_t i = 0; i < bound; i++) loc[i] = -1;
+            for (uint32_t i = 5; i < nw; ) {
+                uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+                if (!len || i + len > nw) break;
+                if (op == 71 && len >= 4 && w[i + 2] == 30 && w[i + 1] < bound) loc[w[i + 1]] = (int32_t)w[i + 3];      /* OpDecorate Location */
+                else if (op == 21 && w[i + 1] < bound) kind[w[i + 1]] = 1;                                                  /* OpTypeInt */
+                else if (op == 22 && w[i + 1] < bound) kind[w[i + 1]] = 2;                                                  /* OpTypeFloat */
+                else if (op == 23 && w[i + 1] < bound) { kind[w[i + 1]] = 3; ref[w[i + 1]] = w[i + 2]; }                    /* OpTypeVector */
+                else if (op == 32 && w[i + 1] < bound && w[i + 2] == 1) { kind[w[i + 1]] = 4; ref[w[i + 1]] = w[i + 3]; }  /* OpTypePointer Input */
+                else if (op == 59 && len >= 4 && w[i + 3] == 1 && w[i + 2] < bound && w[i + 1] < bound) {                    /* OpVariable Input */
+                    uint32_t pt = w[i + 1], v = w[i + 2];
+                    uint32_t ty = kind[pt] == 4 ? ref[pt] : 0;
+                    if (ty < bound && kind[ty] == 3) ty = ref[ty];
+                    if (ty < bound && kind[ty] == 1 && loc[v] >= 0 && loc[v] < 32) mask |= 1u << loc[v];
+                }
+                i += len;
+            }
+            free(loc); free(kind); free(ref);
+        }
+    }
+    free(w); fclose(fp);
+    return mask;
+}
 /* Jobs done (cache/vk/warm_jobs.bin: their ids, appended): a run resumed, or one after more play (new passes in pipes.bin),
  * does only what is new. cache/vk/warm_state.txt "<iOS build> <jobs> <failed left>": done when every job of the list is done
  * for this iOS build and none failed. An iOS update empties Metal's cache: the list is started again then. */
@@ -1325,6 +1361,7 @@ static void warm_main(void *arg) {
         for (int i = 0; i < nvs; i++) {
             if (!stage_rec_read(0, vsh[i], &r)) continue;
             VStage st; memset(&st, 0, sizeof st); vstage_from_rec(&st, &r, vsh[i], VK_NULL_HANDLE);
+            uint32_t ints = spv_int_inputs(r.spv);
             uint64_t seen[256]; int ns = 0;
             for (int l = 0; l < g_nwlay; l++) {     /* the layouts that differ in what this stage reads */
                 uint64_t sg = 0xcbf29ce484222325ull; int ok = 1;
@@ -1335,6 +1372,7 @@ static void warm_main(void *arg) {
                      * class, a few per stage by this. */
                     int fc = fmt_class(g_wlay[l].fmt[loc]), vc = 0;
                     if (fc < 1000) { int b = (fc >> 2) & 3, k = fc & 3; if (b <= 1 && k) vc = 1 + b * 2 + (k - 1); }
+                    if (vc && !(ints >> loc & 1)) { ok = 0; break; }      /* an 8/16-bit integer into a float input: refused, never drawn so */
                     sg = warm_hash(&loc, 4, sg); sg = warm_hash(&vc, 4, sg);
                 }
                 sg = warm_hash(&g_wlay[l].topo, 1, sg);
