@@ -1412,7 +1412,10 @@ static void warm_main(void *arg) {
                      * class, a few per stage by this. */
                     int fc = fmt_class(g_wlay[l].fmt[loc]), vc = 0;
                     if (fc < 1000) { int b = (fc >> 2) & 3, k = fc & 3; if (b <= 1 && k) vc = 1 + b * 2 + (k - 1); }
-                    if (vc && !(ints >> loc & 1)) { ok = 0; break; }      /* an 8/16-bit integer into a float input: refused, never drawn so */
+                    /* Metal converts no integer format into a float input nor a float one into an integer input ("Cannot
+                     * convert attribute from MTLAttributeFormatFloat4 to int4": the 210 left of the second run): such a
+                     * layout is never drawn with this stage, so it is no job */
+                    if (fc < 1000 && ((fc & 3) != 0) != ((ints >> loc & 1) != 0)) { ok = 0; break; }
                     sg = warm_hash(&loc, 4, sg); sg = warm_hash(&vc, 4, sg);
                 }
                 sg = warm_hash(&g_wlay[l].topo, 1, sg);
