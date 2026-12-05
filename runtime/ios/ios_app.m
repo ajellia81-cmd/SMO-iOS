@@ -515,7 +515,7 @@ static void ctask_begin(void) {
             pr.totalUnitCount = 1000;
             t.expirationHandler = ^{
                 printf("ios: shader preparation: iOS ended the background task (it goes on while the app runs, and where it was next time)\n"); fflush(stdout);
-                dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGTask *)g_ctask setTaskCompleted:NO]; g_ctask = nil; } });
+                dispatch_async(dispatch_get_main_queue(), ^{ if (g_ctask) { [(BGTask *)g_ctask setTaskCompletedWithSuccess:NO]; g_ctask = nil; } });
             };
             dispatch_async(dispatch_get_main_queue(), ^{ g_ctask = t; });
             printf("ios: shader preparation: the background task runs (iOS shows its progress)\n"); fflush(stdout);
@@ -535,7 +535,7 @@ static void ctask_progress(float f, int over, int ok) {
     if ([ct respondsToSelector:@selector(progress)]) ((NSProgress *(*)(id, SEL))objc_msgSend)(ct, @selector(progress)).completedUnitCount = (int64_t)(f * 1000.0f);
     SEL ut = NSSelectorFromString(@"updateTitle:subtitle:");
     if ([ct respondsToSelector:ut]) ((void (*)(id, SEL, NSString *, NSString *))objc_msgSend)(ct, ut, @"셰이더 준비", [NSString stringWithFormat:@"%.1f%%", f * 100.0f]);
-    if (over) { [(BGTask *)ct setTaskCompleted:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
+    if (over) { [(BGTask *)ct setTaskCompletedWithSuccess:ok]; g_ctask = nil; printf("ios: shader preparation: background task ended (%s)\n", ok ? "done" : "stopped"); fflush(stdout); }
 }
 static UIView *g_warm_view;
 static UIProgressView *g_warm_bar;
