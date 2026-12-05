@@ -1059,7 +1059,7 @@ static double pipe_build(Pipe *p) {
     gi.pNext = &ri; gi.stageCount = nst; gi.pStages = st; gi.pInputAssemblyState = &ia; gi.pViewportState = &vp; gi.pRasterizationState = &rs; gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds; gi.pColorBlendState = &cb; gi.pDynamicState = &dy; gi.layout = p->layout;
     if (!D.has_vids) gi.pVertexInputState = &vi;
-    VkResult r = vkCreateGraphicsPipelines(V.device, g_pcache, 1, &gi, NULL, &p->p);
+    VkResult r = vkCreateGraphicsPipelines(V.device, p->warm ? VK_NULL_HANDLE : g_pcache, 1, &gi, NULL, &p->p);      /* iOS warm: Metal's own cache keeps the compile; MoltenVK's pipeline cache would hold all 100,000 in memory (1.5 -> 3.4 GB in a log) */
     stage_mod_put(vs); if (p->gs) stage_mod_put(p->gs); if (fs) stage_mod_put(fs);
     if (p->warm) {                                 /* iOS: warm_main: made so that Metal compiles the stage into its cache, then let go */
         if (r == VK_SUCCESS) vkDestroyPipeline(V.device, p->p, NULL);
@@ -1154,7 +1154,7 @@ static void warm_passes(void) {                    /* the pass states the game d
             if (want0 || g_warm_npass >= WARM_NPASS) break;
         }
     }
-    for (int i = 0; i < g_warm_npass; i++) printf("nvn_vk_warm: pass %d: %d colour (format %d), depth format %d, blending %s\n", i, g_warm_pass[i].ncolor, g_warm_pass[i].cfmt[0], g_warm_pass[i].dfmt, g_warm_pass[i].blend_on ? "on" : "off");
+    for (int i = 0; i < g_warm_npass; i++) printf("nvn_vk_warm: pass %d: %d colour (formats %d %d %d %d), depth format %d, blending %x, write mask %x\n", i, g_warm_pass[i].ncolor, g_warm_pass[i].cfmt[0], g_warm_pass[i].cfmt[1], g_warm_pass[i].cfmt[2], g_warm_pass[i].cfmt[3], g_warm_pass[i].dfmt, g_warm_pass[i].blend_on, g_warm_pass[i].chanmask);
     free(pc);
 }
 static VStage *warm_vs_for(uint32_t in_attr) {     /* a vertex stage that writes exactly what the fragment stage reads */
@@ -1211,6 +1211,14 @@ static void warm_main(void *arg) {
         vh[n++] = strtoull(e->d_name + 2, NULL, 16);
     }
     if (dd) closedir(dd);
+    {   /* 2026-12-05: only the records this build can read. The others (a third in a log: "its record could not be read") were
+         * written by earlier builds in another format; the game cannot use them either: it translates such a stage again when
+         * it needs it and writes its record anew. They are left out, not counted as failures. */
+        int kept = 0, old = 0; StageRec r;
+        for (int i = 0; i < n; i++) { if (stage_rec_read(1, vh[i], &r)) vh[kept++] = vh[i]; else old++; }
+        printf("nvn_vk_warm: %d fragment stage records of this build, %d of earlier builds left out (not readable by this one)\n", kept, old);
+        n = kept;
+    }
     qsort(vh, (size_t)n, sizeof *vh, warm_pk_cmp);    /* the same order in every run: a run resumed finds its first part done */
     warm_passes();
     int64_t start = 0;
