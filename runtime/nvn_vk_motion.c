@@ -153,12 +153,24 @@ static int mv_clip_to_clip(const double cur[16], const double prev[16], float ou
     }
     return 1;
 }
+/* iOS (2026-12-08): frame generation's compute passes in 8x8 groups. A row of 64 (the Qualcomm form, mv_init) reads the
+ * neighbours above and below from other cache lines; on Apple's GPU a square group keeps the warp's texture reads close.
+ * SMO_VK_FG_ROWS=1 at build time keeps the rows. */
+#if defined(__APPLE__) && !defined(SMO_VK_FG_ROWS)
+#define FG_LS "layout(local_size_x = 8, local_size_y = 8) in;\n"
+#define FG_GX(w) (((uint32_t)(w) + 7) / 8)
+#define FG_GY(h) (((uint32_t)(h) + 7) / 8)
+#else
+#define FG_LS "layout(local_size_x = 64) in;\n"
+#define FG_GX(w) (((uint32_t)(w) + 63) / 64)
+#define FG_GY(h) ((uint32_t)(h))
+#endif
 static int mv_init(void) {
     if (g_mv_state) return g_mv_state > 0;
     g_mv_state = -1;
     static const char glsl[] =
         "#version 450\n"
-        "layout(local_size_x = 64) in;\n"      /* one row of 64: an 8x8 group ran as 8x1 on Qualcomm's driver (the SPIR-V 1.6 LocalSizeId form) */
+        FG_LS      /* one row of 64: an 8x8 group ran as 8x1 on Qualcomm's driver (the SPIR-V 1.6 LocalSizeId form) */
         "layout(binding = 0) uniform sampler2D depth_tex;\n"
         "layout(binding = 1, rg16f) uniform writeonly image2D motion;\n"
         "layout(binding = 2, r32f) uniform writeonly image2D dist;\n"           /* 0.3.14: the distance, for the forward pass of frame generation */
@@ -258,7 +270,7 @@ static int mv_image(int w, int h) {                /* the motion target, the sce
     vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; vi.subresourceRange.levelCount = 1; vi.subresourceRange.layerCount = 1;
     VKC(vkCreateImageView(V.device, &vi, NULL, &g_mv_view));
     g_mv_w = w; g_mv_h = h;
-    if (!mv_aux(0, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, w, h) || !mv_aux(4, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, w, h) || !mv_aux(1, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, w, h) ||
+    if (!mv_aux(0, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, w, h) || !mv_aux(4, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, w, h) || !mv_aux(1, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, w, h) ||
         !mv_aux(2, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT, w, h) || !mv_aux(3, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, w, h)) { printf("nvn_vk_motion: the forward images could not be made: no motion vectors\n"); vkDestroyImageView(V.device, g_mv_view, NULL); vkDestroyImage(V.device, g_mv_img, NULL); vmem_free(g_mv_mem); g_mv_img = VK_NULL_HANDLE; return 0; }
     pass_end(); cmd_begin();
     image_barrier(g_mv_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -447,7 +459,7 @@ static void mv_present(const PresentJob *j, long long frame) {
                 vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_mv_pipe);
                 vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_mv_pl, 0, 1, &set, 0, NULL);
                 vkCmdPushConstants(R.cmd, g_mv_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 128, m);
-                vkCmdDispatch(R.cmd, (uint32_t)(g_mv_w + 63) / 64, (uint32_t)g_mv_h, 1);      /* a group of 64 pixels per row piece */
+                vkCmdDispatch(R.cmd, FG_GX(g_mv_w), FG_GY(g_mv_h), 1);      /* a group of 64 pixels per row piece */
                 if (fg_on()) fgt_mark(g_fgt_real, 1);
                 R.pipe_bound = NULL;                   /* (the graphics state cache: a new bind after this) */
                 g_mv_runs++;
@@ -555,7 +567,7 @@ static int fs_init(void) {
     if (!want) return 1;
     static const char glsl[] =
         "#version 450\n"
-        "layout(local_size_x = 64) in;\n"
+        FG_LS
         "layout(binding = 0, rg16f) uniform readonly image2D motion;\n"
         "layout(binding = 1, r32f) uniform readonly image2D dist;\n"
         "layout(binding = 2, r32ui) uniform coherent uimage2D fkey;\n"
@@ -646,10 +658,24 @@ static int fs_run(float t) {                       /* in fg_make, after the barr
     for (int pass = 0; pass < 2; pass++) {
         float pc[4] = {t, (float)pass, g_fs_pdist_ok ? 1.0f : 0.0f, 0};
         vkCmdPushConstants(R.cmd, g_fs_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
-        vkCmdDispatch(R.cmd, (uint32_t)(g_mv_w + 63) / 64, (uint32_t)g_mv_h, 1);
+        vkCmdDispatch(R.cmd, FG_GX(g_mv_w), FG_GY(g_mv_h), 1);
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     }
+#ifdef SMO_IOS
+    {   /* iOS (2026-12-08): this frame's distance for the next one by swapping the two images (no full-size copy): the next motion
+         * pass writes into the one just read as the last frame's (the compute barrier above orders it), once per real frame */
+        static long long swapped = -1;
+        if (swapped != g_mv_frame_ok) {
+            swapped = g_mv_frame_ok;
+            VkImage ti = g_mv_aimg[0]; g_mv_aimg[0] = g_mv_aimg[4]; g_mv_aimg[4] = ti;
+            VMem tm = g_mv_amem[0]; g_mv_amem[0] = g_mv_amem[4]; g_mv_amem[4] = tm;
+            VkImageView tv = g_mv_aview[0]; g_mv_aview[0] = g_mv_aview[4]; g_mv_aview[4] = tv;
+        }
+        g_fs_pdist_ok = 1;
+    }
+    if (0)
+#endif
     {   /* 0.3.18: this frame's distance for the next one (after the fill pass read the last one) */
         mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(R.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
@@ -668,7 +694,7 @@ static int fg_init(void) {
     g_fg_state = -1;
     static const char glsl[] =
         "#version 450\n"
-        "layout(local_size_x = 64) in;\n"
+        FG_LS
         "layout(binding = 0) uniform sampler2D src;\n"            /* the real frame (bytes as UNORM: the warp moves them as they are) */
         "layout(binding = 1) uniform sampler2D motion;\n"         /* RG16F, pixels of the scene */
         "layout(binding = 2, rgba8) uniform writeonly image2D dst;\n"
@@ -1063,7 +1089,7 @@ static int fg_make(VTex *vt, long long frame, const int *crop) {      /* crop: t
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fg_pipe);
     vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, g_fg_pl, 0, 1, &set, 0, NULL);
     vkCmdPushConstants(R.cmd, g_fg_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 32, pc);
-    vkCmdDispatch(R.cmd, (uint32_t)(cw + 63) / 64, (uint32_t)chh, 1);
+    vkCmdDispatch(R.cmd, FG_GX(cw), FG_GY(chh), 1);
     fgt_mark(g_fgt_real, 6);                       /* 0.3.12: the warp ends, the made frame's present pass follows */
     if (fwd) {                                     /* 0.3.18: this real frame's scene for the next made frame (fgprev_image) */
         int pw = hud ? g_hud_w : vt->w, ph = hud ? g_hud_h : vt->h;
