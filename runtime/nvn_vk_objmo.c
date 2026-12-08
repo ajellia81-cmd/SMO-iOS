@@ -316,7 +316,7 @@ static int64_t g_mo_unclear;                       /* matches left out as unclea
  * camera (as with quality fast). SMO_VK_MO_RATIO=<r> sets the half (1 = as before). */
 static int mo_match(int c, int i, int *same) {     /* the last frame's draw for draw i of this frame, or -1 */
     static float ratio = -1;
-    if (ratio < 0) { const char *e = getenv("SMO_VK_MO_RATIO"); ratio = e && atof(e) > 0 ? (float)atof(e) : 0.5f; }
+    if (ratio < 0) { const char *e = getenv("SMO_VK_MO_RATIO"); ratio = e && atof(e) > 0 ? (float)atof(e) : 0.35f; }
     int p = c ^ 1, best = -1; float bd = 0, bd2 = -1;
     *same = 0;
     for (int j = 0; j < g_mo_n[p]; j++) {
@@ -325,6 +325,16 @@ static int mo_match(int c, int i, int *same) {     /* the last frame's draw for 
         float d = mo_dist(&g_mo[c][i], c, &g_mo[p][j], p);
         if (best < 0 || d < bd) { bd2 = best < 0 ? -1 : bd; best = j; bd = d; }
         else if (bd2 < 0 || d < bd2) bd2 = d;
+    }
+    /* 2026-12-08 (better, still now and then): also near in itself. mo_dist sums the differences of the first 16 floats of the
+     * draw's own buffer (its matrix: SMO's units are cm); an object moves a few tens of units in a frame at most, copies of a
+     * mesh stand farther apart. SMO_VK_MO_MAXD=<d> (64): farther is no match. */
+    static float maxd = -1;
+    if (maxd < 0) { const char *e = getenv("SMO_VK_MO_MAXD"); maxd = e && atof(e) > 0 ? (float)atof(e) : 64.0f; }
+    if (best >= 0 && bd > maxd) {
+        static int64_t far, said2;
+        if (++far - said2 >= 5000 || said2 == 0) { said2 = far; printf("nvn_vk_mo: %lld matches too far (more than %.0f) left to the camera motion\n", (long long)far, maxd); }
+        return -1;
     }
     if (best >= 0 && bd2 >= 0 && ratio < 1.0f && bd > ratio * bd2) {
         static int64_t said;
