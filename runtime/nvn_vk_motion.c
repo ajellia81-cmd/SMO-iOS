@@ -842,7 +842,7 @@ static void fg_ios_tick(void) {
     last = now;
     if (ms <= 0 || ms > 100.0) return;
     if (!n) { win_start = now; busy0 = g_ts_busy_ns; }
-    n++; if (ms > 18.0) late++;
+    n++; if (ms > 17.5) late++;
     if ((double)(now - win_start) < f) return;
     double gpu = (g_ts_busy_ns - busy0) / 1e6 / n, latef = (double)late / n;
     double pair = g_fg_pair_ms > 0 ? g_fg_pair_ms : 3.0;
@@ -853,13 +853,13 @@ static void fg_ios_tick(void) {
      * them at once, without a line). */
     static int trying, paused_s;
     if (!g_fg_paused) {
-        if (latef > 0.10 && gpu > 15.0) {
+        if (latef > 0.10 && gpu > 12.5) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */
             g_fg_paused = 1; calm = 0; paused_s = 0;
             if (!trying) printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef);
         } else if (trying && ++trying > 3) { trying = 0; printf("nvn_vk_fg: made frames again (tried after a pause): the GPU needs %.1f ms a real frame with them\n", gpu); }
     } else {
         paused_s++;
-        calm = gpu + pair < 15.0 && latef < 0.05 ? calm + 1 : 0;
+        calm = gpu + pair < 12.5 && latef < 0.05 ? calm + 1 : 0;
         if (calm >= 2) { g_fg_paused = 0; trying = 0; printf("nvn_vk_fg: made frames again: the GPU needs %.1f ms a real frame, %.1f more for frame generation\n", gpu, pair); }
         else if (paused_s >= 10) { g_fg_paused = 0; trying = 1; }
     }

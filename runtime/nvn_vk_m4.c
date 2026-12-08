@@ -1287,11 +1287,22 @@ static void warm_clean_spv(void) {
 }
 static void warm_clean_main(void *arg) {
     (void)arg;
-    char mk[64]; snprintf(mk, sizeof mk, "old_removed2_%u.txt", (unsigned)STAGEREC_MAGIC);
+    char mk[64]; snprintf(mk, sizeof mk, "old_removed3_%u.txt", (unsigned)STAGEREC_MAGIC);
     FILE *f = fopen(vkc_file(mk), "rb");
     if (f) { fclose(f); return; }
     warm_clean_old();
     warm_clean_spv();
+    if (getenv("SMO_VK_PCACHE") && !atoi(getenv("SMO_VK_PCACHE"))) {      /* the pipeline cache file is not read any more: its space back */
+        DIR *d3 = opendir(vkc_dir()); struct dirent *e3; int n3 = 0; long long b3 = 0;
+        while (d3 && (e3 = readdir(d3))) {
+            if (strncmp(e3->d_name, "pipelines_", 10) || !strstr(e3->d_name, ".bin")) continue;
+            char pth[600]; snprintf(pth, sizeof pth, "%s/%s", vkc_dir(), e3->d_name);
+            struct stat st3; long long sz = stat(pth, &st3) == 0 ? (long long)st3.st_size : 0;
+            if (!remove(pth)) { n3++; b3 += sz; }
+        }
+        if (d3) closedir(d3);
+        if (n3) printf("nvn_vk_warm: %d pipeline cache files removed (%.1f MB): SMO_VK_PCACHE=0\n", n3, b3 / 1048576.0);
+    }
     if ((f = fopen(vkc_file(mk), "wb"))) fclose(f);
 }
 void nvn_vk_clean_old_start(void) { plat_thread_start(warm_clean_main, NULL, 1u << 20, "old records"); }      /* a thread of its own: the first start of a build is not held by it (a black screen at a first start: 2026-12-05) */      /* prewarm_start */
