@@ -308,14 +308,28 @@ static float mo_dist(const MoRec *a, int ah, const MoRec *b, int bh) {      /* t
     }
     return 0;
 }
+static int64_t g_mo_unclear;                       /* matches left out as unclear (mo_match) */
+/* 2026-12-08 (iOS log: background objects shook in the made frames with quality high, not with fast): a draw whose own buffers
+ * changed is matched to the last frame's draw of the same mesh with the nearest constants; among many copies of one mesh (rocks,
+ * fence posts, lamps) the nearest can be another copy, and the object was moved toward it in every made frame. Now the nearest
+ * must be clearly the nearest (at most half as far as the next one): an unclear match is none, and the object moves with the
+ * camera (as with quality fast). SMO_VK_MO_RATIO=<r> sets the half (1 = as before). */
 static int mo_match(int c, int i, int *same) {     /* the last frame's draw for draw i of this frame, or -1 */
-    int p = c ^ 1, best = -1; float bd = 0;
+    static float ratio = -1;
+    if (ratio < 0) { const char *e = getenv("SMO_VK_MO_RATIO"); ratio = e && atof(e) > 0 ? (float)atof(e) : 0.5f; }
+    int p = c ^ 1, best = -1; float bd = 0, bd2 = -1;
     *same = 0;
     for (int j = 0; j < g_mo_n[p]; j++) {
         if (g_mo[p][j].key != g_mo[c][i].key) continue;
         if (g_mo[p][j].objh == g_mo[c][i].objh) { *same = 1; return j; }
         float d = mo_dist(&g_mo[c][i], c, &g_mo[p][j], p);
-        if (best < 0 || d < bd) { best = j; bd = d; }
+        if (best < 0 || d < bd) { bd2 = best < 0 ? -1 : bd; best = j; bd = d; }
+        else if (bd2 < 0 || d < bd2) bd2 = d;
+    }
+    if (best >= 0 && bd2 >= 0 && ratio < 1.0f && bd > ratio * bd2) {
+        static int64_t said;
+        if (++g_mo_unclear - said >= 5000 || said == 0) { said = g_mo_unclear; printf("nvn_vk_mo: %lld unclear matches so far left to the camera motion (many copies of one mesh)\n", (long long)g_mo_unclear); }
+        return -1;
     }
     return best;
 }
