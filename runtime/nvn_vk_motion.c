@@ -834,14 +834,8 @@ static void fg_auto_tick(void) {
  * shown for two 120 Hz refreshes (60 fps as without frame generation), and they come back when the GPU has room again.
  * Measured each second: the GPU's busy time per real frame (with the made one while they run). */
 static int g_fg_paused;
-/* 2026-12-08: the game's own dynamic resolution measures only its own GPU work, not the made frames (3 ms a pair), so with frame
- * generation the GPU ran over (12-15 ms a real frame: the render thread waiting for the GPU 5-7 ms a frame, fps not kept). Here
- * the GPU's busy time per real frame, the made frames with it, caps the 3D's width (smo_quality.c res_hold takes the smaller
- * of this and the game's cap, its slow steps as they are): over 13.5 ms one step (96) down, under 11 ms one up, 960 at least.
- * Only while frame generation runs; the made frames pause (below) only when this is at its least. */
-volatile uint32_t g_ios_gpu_cap_w;                 /* 0: no cap of ours */
 static void fg_ios_tick(void) {
-    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; g_ios_gpu_cap_w = 0; return; }
+    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; return; }
     static int64_t last, win_start; static double busy0 = -1; static int n, late, calm;
     int64_t now = tk(); double f = (double)plat_qpf();
     double ms = last ? (double)(now - last) * 1000.0 / f : 0;
@@ -858,13 +852,8 @@ static void fg_ios_tick(void) {
      * GPU + frame generation < 15.0 ms for 2 s, and every 10 s paused they are tried again (a try that is late again pauses
      * them at once, without a line). */
     static int trying, paused_s;
-    if (!g_fg_paused) {                            /* the 3D's width first */
-        uint32_t cap = g_ios_gpu_cap_w ? g_ios_gpu_cap_w : 1600;
-        if (gpu > 13.5 && cap > 960) { cap -= 96; if (cap < 960) cap = 960; g_ios_gpu_cap_w = cap; printf("nvn_vk_fg: the GPU needs %.1f ms a real frame with the made ones: the 3D at most %u wide\n", gpu, cap); }
-        else if (gpu < 11.0 && g_ios_gpu_cap_w) { cap += 96; g_ios_gpu_cap_w = cap >= 1600 ? 0 : cap; }
-    }
     if (!g_fg_paused) {
-        if (latef > 0.10 && gpu > 12.5 && g_ios_gpu_cap_w && g_ios_gpu_cap_w <= 960) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */
+        if (latef > 0.10 && gpu > 12.5) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */
             g_fg_paused = 1; calm = 0; paused_s = 0;
             if (!trying) printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef);
         } else if (trying && ++trying > 3) { trying = 0; printf("nvn_vk_fg: made frames again (tried after a pause): the GPU needs %.1f ms a real frame with them\n", gpu); }

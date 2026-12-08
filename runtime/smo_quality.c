@@ -68,12 +68,6 @@ static void res_hold(uint64_t out, uint64_t in) {
         return;
     }
     if (fix) { w = (uint32_t)fix < iw ? (uint32_t)fix : iw; wr32(out, w); wr32(out + 4, (uint32_t)((uint64_t)w * ih / iw)); return; }
-#ifdef SMO_IOS
-    {   extern volatile uint32_t g_ios_gpu_cap_w;  /* nvn_vk_motion.c: the GPU's room with frame generation, made frames counted */
-        uint32_t gc = g_ios_gpu_cap_w;
-        if (gc && gc < w) w = gc;
-    }
-#endif
     if (!held_w) { held_w = w; want_dir = 0; return; }
     int dir = w < held_w ? -1 : w > held_w ? 1 : 0;
     int64_t now = plat_qpc(), ms = plat_qpf() / 1000;
