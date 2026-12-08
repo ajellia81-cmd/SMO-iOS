@@ -712,6 +712,7 @@ int main(int argc, char *argv[]) {
     }
     set_language();
     setenv("SMO_CRASH_DUMP", "0x100", 0);          /* iOS port, while it is brought up: a crash also prints what the guest registers point to and the guest call stack (env.txt can change it) */
+    setenv("SMO_VK_SPLIT_PASS", "0", 0);             /* 2026-12-08: no submit inside a pass (it ends Metal's render encoder: every attachment stored and loaded again on the tile GPU) */
     setenv("SMO_VK_PCACHE", "0", 0);                 /* 2026-12-06: no Vulkan pipeline cache object on iOS: MoltenVK held its 250 MB file (+411 MB) and every pipeline since in memory, and the app reached iOS's 6.1 GB limit (killed at a pause); Metal's own cache (the shader preparation) serves the compiles */
     setenv("SMO_VK_NOHOLD", "1", 0);                 /* iOS: shader_wait = skip in every scene (nvn_vk_m4.c skip_active): MoltenVK compiles each new pipeline with Metal; env.txt SMO_VK_NOHOLD=0 holds instead */
     read_env_txt();
