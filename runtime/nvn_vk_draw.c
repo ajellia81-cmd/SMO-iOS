@@ -753,7 +753,14 @@ static int64_t g_idle_submits, g_idle_splits;
 static int g_starve_min = -1, g_starve_split = 100;
 static void starve_read(void) {
     if (g_starve_min >= 0) return;
+#ifdef SMO_IOS
+    /* iOS (2026-12-09): 2 draws. 308f41e0, frame 7140: the GPU stood idle 1.0 to 1.5 ms three times a frame between small passes
+     * (shadow maps of 1 to 24 draws) while the draws recorded since the last submission were fewer than 15; a Metal command buffer
+     * is cheap to send, so when the GPU has nothing left, what is recorded goes at once */
+    g_starve_min = 2;
+#else
     g_starve_min = 15;
+#endif
     const char *e = getenv("SMO_VK_STARVE");
     if (e) { int a = 0, b = 0; if (sscanf(e, "%d,%d", &a, &b) == 2 && a > 0 && b > 0) { g_starve_min = a; g_starve_split = b; printf("nvn_vk: SMO_VK_STARVE: after %d draws between passes, %d inside a pass\n", a, b); } }
 }
