@@ -2396,6 +2396,20 @@ static int pass_begin(void) {
             if (!w) { w = lvl_(vt->w, target_level(&R.depth)); h = lvl_(vt->h, target_level(&R.depth)); if (vt->rs) { R.pass_rs = 1; R.pass_sx = vt->sx; R.pass_sy = vt->sy; } }
         }
     }
+#ifdef SMO_IOS
+    {   /* iOS (2026-12-09): the scene's G-buffer pass (4 or more colour targets, its depth cleared as it begins) loaded all its colour
+         * targets: on Apple's tile GPU each is read from memory into the tiles first (a5d30794: the pass 4.6 ms, 4 targets of
+         * 2347x1320). With the depth cleared, every pixel the pass does not draw stays at the far depth, which the passes after it
+         * treat as empty, so the old colours are not needed: DONT_CARE. SMO_VK_GBUF_FRESH=0 loads them again. */
+        static int on = -1; static int64_t n;
+        if (on < 0) { const char *e = getenv("SMO_VK_GBUF_FRESH"); on = e ? atoi(e) != 0 : 1; }
+        if (on && R.ncol >= 4 && ri.pDepthAttachment && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            int all = 1;
+            for (int i = 0; i < R.ncol; i++) if (!ca[i].imageView || ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) all = 0;
+            if (all) { for (int i = 0; i < R.ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; if (n++ == 0) printf("nvn_vk: G-buffer pass begins without loading its %d colour targets (its depth cleared; SMO_VK_GBUF_FRESH=0 loads them)\n", R.ncol); }
+        }
+    }
+#endif
     g_lc_busy = lc_busy0;
     if (!w) return 0;
     if (RS_ON) {   /* Android port, diagnostic: a pass whose targets are not all scaled alike (the first decides the pass's size and scale) */
