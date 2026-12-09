@@ -1004,6 +1004,17 @@ static int fg_make(VTex *vt, long long frame, const int *crop) {      /* crop: t
     int prev_ok = g_fgprev_ok; g_fgprev_ok = 0;    /* 0.3.18: the last real frame's copy, if that frame was made too */
 #ifdef SMO_IOS
     if (g_fg_paused) return 0;                      /* the GPU has no room for it (fg_ios_tick) */
+#ifdef SMO_IOS
+    {   /* iOS (2026-12-09): a made frame needs up to three command buffers; when the ones it would take are still on the GPU, the GPU is
+         * behind (da98726a, a box broken: the render thread waited 6.1 ms a frame here, frames of up to 80 ms). Left out then: the real
+         * frame goes on at once and the GPU catches up without the made frame's 3 ms. */
+        static int64_t n;
+        for (int i = 1; i <= 3; i++) {
+            Slot *sl = &R.slot[(R.cur + i) % NSLOT];
+            if (sl->pending && !slot_finished(sl)) { g_fg_skipped++; if (n++ % 120 == 0) printf("nvn_vk_fg: frame %lld: made frame left out, the GPU is behind (%lld so far)\n", frame, (long long)n); return 0; }
+        }
+    }
+#endif
 #endif
     if (fg_on()) {
         int64_t now = tk(); double ms = g_fgp_last ? (double)(now - g_fgp_last) * 1000.0 / (double)plat_qpf() : 0;
