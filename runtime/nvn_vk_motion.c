@@ -872,9 +872,10 @@ static int g_fg_paused;
  * frames pause only once the width is at its least. (Witch-Time-iOS, the same day: 100/90/80/70/60 %, FSR 3.1 too costly on the
  * iPhone, a linear step up and RCAS.) Off, or frame generation off: no cap of ours. */
 volatile uint32_t g_ios_gpu_cap_w;                 /* 0: no cap of ours */
+volatile int g_ios_dyn_active;                      /* ours decides the width (the game's own cap left out, smo_quality.c) */
 #define DYN_MIN_W 960
 static void fg_ios_tick(void) {
-    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; g_ios_gpu_cap_w = 0; return; }
+    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; g_ios_gpu_cap_w = 0; g_ios_dyn_active = 0; return; }
     static int64_t last, win_start; static double busy0 = -1; static int n, late, calm;
     int64_t now = tk(); double f = (double)plat_qpf();
     double ms = last ? (double)(now - last) * 1000.0 / f : 0;
@@ -893,6 +894,7 @@ static void fg_ios_tick(void) {
     static int trying, paused_s;
     int dyn = gfx_options()->dynup;
     if (!dyn) g_ios_gpu_cap_w = 0;
+    if (g_ios_dyn_active != dyn) { g_ios_dyn_active = dyn; printf("smo_quality: the 3D's width set by %s\n", dyn ? "dynamic upscaling (the GPU with the made frames; the game's own cap left out)" : "the game's own dynamic resolution"); }
     if (dyn && !g_fg_paused) {                     /* the 3D's width first */
         uint32_t cap = g_ios_gpu_cap_w ? g_ios_gpu_cap_w : 1600;
         if ((gpu > 13.0 || latef > 0.05) && cap > DYN_MIN_W) {

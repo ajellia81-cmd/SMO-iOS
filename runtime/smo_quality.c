@@ -70,9 +70,10 @@ static void res_hold(uint64_t out, uint64_t in) {
     }
     if (fix) { w = (uint32_t)fix < iw ? (uint32_t)fix : iw; wr32(out, w); wr32(out + 4, (uint32_t)((uint64_t)w * ih / iw)); return; }
 #ifdef SMO_IOS
-    {   extern volatile uint32_t g_ios_gpu_cap_w;  /* nvn_vk_motion.c fg_ios_tick: dynamic upscaling, the made frames counted */
-        uint32_t gc = g_ios_gpu_cap_w;
-        if (gc && gc < w) w = gc;
+    {   /* nvn_vk_motion.c fg_ios_tick: dynamic upscaling, the made frames counted. While it runs it alone sets the width: the
+         * game's own cap (its GPU work only) is left out, so the two do not both lower it (2026-12-10) */
+        extern volatile uint32_t g_ios_gpu_cap_w; extern volatile int g_ios_dyn_active;
+        if (g_ios_dyn_active) { uint32_t gc = g_ios_gpu_cap_w; w = gc && gc < iw ? gc : iw; }
     }
 #endif
     if (!held_w) { held_w = w; want_dir = 0; return; }
