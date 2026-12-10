@@ -5591,6 +5591,25 @@ int nvn_front_tex_changed(Tex *t) {
      * Cascade Kingdom, all unchanged). SMO_TEXHASH_ALL=1: as before. */
     static int hash_all = -1;
     if (hash_all < 0) hash_all = getenv("SMO_TEXHASH_ALL") && atoi(getenv("SMO_TEXHASH_ALL"));
+#ifdef SMO_IOS
+    /* iOS diagnostic (2026-12-10): Cap Kingdom's coin counter showed no digits and no coin until another kingdom was visited. Is a
+     * texture in a pool the CPU writes only with a flush (CPU_CACHED) changed without one? Such a texture, once read, is looked at
+     * again here at most every 2 s (2 MB or less, 16 a frame): if its bytes differ from what was uploaded, it is said in the log
+     * ("nvn_stale:") and uploaded again. */
+    if (!hash_all && t->uploaded && !t->dirty && (t->pool_flags & 6) == 4 && !(t->pool_flags & 1) && t->data_size <= (2u << 20)) {
+        static long long frame_seen; static int this_frame; static int64_t n_found;
+        long long fr = nvn_front_frame_next();
+        if (fr != frame_seen) { frame_seen = fr; this_frame = 0; }
+        if (this_frame < 16 && fr - t->stale_check >= 120) {
+            this_frame++; t->stale_check = fr;
+            if (mem_hash(src, t->data_size, t->ww_hashed || (t->b.flags & 0x10) != 0) != t->hash) {
+                if (n_found++ < 40) printf("nvn_stale: frame %lld: texture %dx%d format 0x%x (pool flags 0x%x, %u bytes) changed in memory without a flush: uploaded again (%lld so far)\n",
+                                           fr, t->b.width, t->b.height, t->b.format, t->pool_flags, (unsigned)t->data_size, (long long)n_found);
+                t->dirty = 1;
+            }
+        }
+    }
+#endif
     if (!hash_all && t->uploaded && !t->dirty && (t->pool_flags & 1 || (t->pool_flags & 6) == 4)) { g_th_skip++; return 0; }
     int64_t pf0 = pf_now();
     uint64_t newest = ww_newest(src, t->data_size);
