@@ -895,12 +895,21 @@ static void fg_ios_tick(void) {
     int dyn = gfx_options()->dynup;
     if (!dyn) g_ios_gpu_cap_w = 0;
     if (g_ios_dyn_active != dyn) { g_ios_dyn_active = dyn; printf("smo_quality: the 3D's width set by %s\n", dyn ? "dynamic upscaling (the GPU with the made frames; the game's own cap left out)" : "the game's own dynamic resolution"); }
-    if (dyn && !g_fg_paused) {                     /* the 3D's width first */
+    /* a7977e20: on the title and in loading (GPU 1 ms, a third of the frames late from the CPU) it went down to 960 before the
+     * stage, then stepped back up in it, each step the game's targets made again (a hitch). Now: never in a loading screen;
+     * late frames count only when the GPU is near its share (over 11.5 ms); 192 at a time over 14.5 ms; up after 3 calm seconds. */
+    static int calm_up;
+    double nvn_front_loading_screen_s(void);
+    if (dyn && !g_fg_paused && nvn_front_loading_screen_s() <= 0) {      /* the 3D's width first */
         uint32_t cap = g_ios_gpu_cap_w ? g_ios_gpu_cap_w : 1600;
-        if ((gpu > 13.0 || latef > 0.05) && cap > DYN_MIN_W) {
-            cap = cap - 96 < DYN_MIN_W ? DYN_MIN_W : cap - 96; g_ios_gpu_cap_w = cap;
+        int heavy = gpu > 13.0 || (latef > 0.05 && gpu > 11.5);
+        if (heavy && cap > DYN_MIN_W) {
+            uint32_t st = gpu > 14.5 ? 192 : 96;
+            cap = cap - st < DYN_MIN_W ? DYN_MIN_W : cap - st; g_ios_gpu_cap_w = cap; calm_up = 0;
             static int nl; if (nl++ < 200) printf("nvn_vk_fg: dynamic upscaling: the GPU needs %.1f ms a real frame with the made one (%.0f%% late): the 3D at most %u of 1600 wide\n", gpu, 100.0 * latef, cap);
-        } else if (gpu < 10.5 && latef < 0.02 && g_ios_gpu_cap_w) { cap += 96; g_ios_gpu_cap_w = cap >= 1600 ? 0 : cap; }
+        } else if (gpu < 10.5 && latef < 0.02 && g_ios_gpu_cap_w) {
+            if (++calm_up >= 3) { calm_up = 0; cap += 96; g_ios_gpu_cap_w = cap >= 1600 ? 0 : cap; }
+        } else calm_up = 0;
     }
     if (!g_fg_paused) {
         if (latef > 0.10 && gpu > 12.5 && (!dyn || (g_ios_gpu_cap_w && g_ios_gpu_cap_w <= DYN_MIN_W))) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */

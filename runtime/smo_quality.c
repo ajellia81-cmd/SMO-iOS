@@ -76,6 +76,19 @@ static void res_hold(uint64_t out, uint64_t in) {
         if (g_ios_dyn_active) { uint32_t gc = g_ios_gpu_cap_w; w = gc && gc < iw ? gc : iw; }
     }
 #endif
+#ifdef SMO_IOS
+    {   /* dynamic upscaling paces its own steps (a second apart, down at once, up after 3 calm seconds): its width taken as it is,
+         * without this function's waits (they grew to 128 s after a step down soon after one up, and the 3D stayed small) */
+        extern volatile int g_ios_dyn_active;
+        if (g_ios_dyn_active) {
+            if (w != held_w && held_w) { if (++changes <= 300) { printf("smo_quality: render size now %u wide (dynamic upscaling, change %lld)\n", w, changes); fflush(stdout); } }
+            held_w = w; want_dir = 0;
+            wr32(out, held_w); wr32(out + 4, (uint32_t)((uint64_t)held_w * ih / iw));
+            g_share = main_w ? (float)held_w / (float)main_w : 1.0f;
+            return;
+        }
+    }
+#endif
     if (!held_w) { held_w = w; want_dir = 0; return; }
     int dir = w < held_w ? -1 : w > held_w ? 1 : 0;
     int64_t now = plat_qpc(), ms = plat_qpf() / 1000;
