@@ -515,14 +515,14 @@ static int64_t g_cur_frame, g_battle_frames;
 void nvn_tl(int ev, int arg);                     /* nvn_gl.c: SMO_FRAMETL (13/14: a wait for the GPU begins / ends) */
 /* Android port, SMO_VK_WAITWHO=1: which callers of slot_wait the render thread waits in (return address, time), printed
  * with the 300-frame figures (tools: llvm-symbolizer on the unstripped libsmo.so) */
-static struct { void *ra; int64_t tk, n; } g_ww[16];
+static struct { void *ra; int64_t tk, n; } g_ww[32];
 static int g_ww_on = -1;
 __attribute__((noinline)) static void ww_note(void *ra, int64_t t) {
-    for (int i = 0; i < 16; i++) if (g_ww[i].ra == ra || !g_ww[i].ra) { g_ww[i].ra = ra; g_ww[i].tk += t; g_ww[i].n++; return; }
+    for (int i = 0; i < 32; i++) if (g_ww[i].ra == ra || !g_ww[i].ra) { g_ww[i].ra = ra; g_ww[i].tk += t; g_ww[i].n++; return; }
 }
 static void ww_print(void) {
     plat_li fq; ((fq).QuadPart = plat_qpf());
-    for (int i = 0; i < 16 && g_ww[i].ra; i++) {
+    for (int i = 0; i < 32 && g_ww[i].ra; i++) {
         if (g_ww[i].n) printf("nvn_vk_waitwho: libsmo.so+0x%llx: %lld waits, %.1f ms in 300 frames\n", (unsigned long long)((uintptr_t)g_ww[i].ra - plat_module_base((void *)ww_print)), (long long)g_ww[i].n, (double)g_ww[i].tk * 1000.0 / (double)fq.QuadPart);
         g_ww[i].tk = g_ww[i].n = 0;
     }
@@ -779,7 +779,13 @@ static void submit_chunk(void) {
     starve_read();
     if (every > 0 ? n >= every : every == -2 && (n >= 150 || (n >= g_starve_min && gpu_starved()))) { cmd_submit(NULL, NULL); g_chunk_submits++; if (every == -2 && n < 150) g_idle_submits++; }
 }
-static void cmd_wait_all(void) { cmd_submit(NULL, NULL); for (int i = 0; i < NSLOT; i++) slot_wait(&R.slot[i]); R.done = R.serial; }
+/* 2026-12-10: noinline, and its whole wait counted for its caller too (SMO_VK_WAITWHO lines: ab482ee0 had ~75 waits per 300 frames,
+ * up to 8.6 ms each, at the slot waits inside it in Cap Kingdom; the caller says who drains the GPU) */
+__attribute__((noinline)) static void cmd_wait_all(void) {
+    int64_t t0 = tk();
+    cmd_submit(NULL, NULL); for (int i = 0; i < NSLOT; i++) slot_wait(&R.slot[i]); R.done = R.serial;
+    if (g_ww_on > 0) ww_note(__builtin_return_address(0), tk() - t0);
+}
 /* 0.2.7, CHUNKS INSIDE A PASS: submit_chunk splits only between passes, so a pass of many draws (Cascade's G-buffer: 843) was recorded
  * whole before the GPU could begin it: a gap of about 7 ms in every frame (SMO_VK_PASSTIME, 0.2.5), with the GPU waiting for the
  * render thread, and its governor reading the idle time as "not busy" and keeping the lowest clock. Now, after a draw, once the
