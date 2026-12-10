@@ -22,7 +22,9 @@ import target as T  # noqa: E402
 # tools/android/build_runtime.py's -Wl,--wrap list (android layout, GUEST_BASE 0x40_0000_0000)
 ANDROID_WRAPS = ['f_400072e61c', 'f_4000731fdc', 'f_4000a58394', 'f_4000a2bc4c', 'f_400094ecc0', 'f_40008bcc3c', 'f_4000a57f58',
                  'f_4000a02adc', 'f_4000a80000', 'f_4000793860', 'f_40009d35b8', 'f_40009cf324', 'f_4000afeca0', 'f_4000a2b794',
-                 'f_4000a2b81c', 'f_4000a2b8e0', 'f_40004ccaf8', 'f_400041dd34', 'f_4000b0a35c', 'f_4000b0a798', 'f_4000b14150', 'f_4000b14ab4', 'f_4000a80160', 'f_400052f6c4']
+                 'f_4000a2b81c', 'f_4000a2b8e0', 'f_40004ccaf8', 'f_400041dd34', 'f_4000b0a35c', 'f_4000b0a798', 'f_4000b14150', 'f_4000b14ab4', 'f_4000a80160', 'f_400052f6c4',
+                 # iOS only (2026-12-10, runtime/smo_huddiag.c): the coin counter's steps and the text panes
+                 'f_40001de774', 'f_40001de890', 'f_40001de73c', 'f_40001de4f8', 'f_40001de7dc', 'f_40001de9b0', 'f_400020cdbc', 'f_40008b873c', 'f_4000b0dc7c']
 
 
 def names():
@@ -44,6 +46,11 @@ def apply(lift_dir, extra_files=()):
         # recomp.py writes `void f_X(Ctx *restrict c) {` (and one-line forwarders `void f_X(Ctx *c) { ... }`)
         definition = re.compile(r'^(?:static )?void %s\(Ctx \*(?:restrict )?c(?:, uint64_t rp)?\) \{' % n, re.M)
         owners = [f for f in files if f.endswith('.c') and definition.search(text[f])]
+        if not owners:                             # wrapped by an earlier run (a lift folder kept with a shorter list): its definition is __real_ already
+            done_def = re.compile(r'^(?:static )?void __real_%s\(Ctx \*(?:restrict )?c(?:, uint64_t rp)?\) \{' % n, re.M)
+            if [f for f in files if f.endswith('.c') and done_def.search(text[f])]:
+                done += 1
+                continue
         if len(owners) != 1:
             sys.exit('wraps: %s is defined in %d lifted files (one expected): was it lifted? (%s)' % (n, len(owners), ', '.join(map(os.path.basename, owners))))
         for f in files:
