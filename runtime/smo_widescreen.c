@@ -177,6 +177,32 @@ static int capture_hidden(uint64_t pane) {         /* also the other way: a capt
     if (logged < 2) { logged++; printf("smo_widescreen: a capture of a %s scene is not drawn in the %s scene after it (black, as on the console after a fade)\n", g_ws_active ? "16:9" : "widened", g_ws_active ? "widened" : "16:9"); fflush(stdout); }
     return 1;
 }
-void __wrap_f_4000b0a798(Ctx *c) { if (capture_hidden(c->x[0])) return; widened_call(c, __real_f_4000b0a798); }     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */
+/* iOS diagnostic (2026-12-10, "smo_hud:"): Cap Kingdom's coin counter drew its underline but not its coin and digits until another
+ * kingdom had been visited. Every picture pane drawn is named once, the first time, with the frame and where its centre is (layout
+ * units, 0,0 the middle, +y up), and again when one not drawn for 10 s comes back: the panes of the counter that show up only
+ * after the trip say which part the game leaves out. */
+long long nvn_front_frame_next(void);
+static void hud_note(uint64_t pane) {
+    static struct { uint64_t h; long long last; } seen[1024];
+    static int nseen, full;
+    char name[26];
+    pane_name(pane, name, sizeof name);
+    uint64_t hsh = 1469598103934665603ull;
+    for (int i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
+    long long fr = nvn_front_frame_next();
+    for (int i = 0; i < nseen; i++) if (seen[i].h == hsh) {
+        if (fr - seen[i].last > 600) printf("smo_hud: frame %lld: picture \"%s\" drawn again (at %.0f, %.0f) after %lld frames\n", fr, name, pane_f(pane + 0x70 + 12), pane_f(pane + 0x70 + 28), fr - seen[i].last);
+        seen[i].last = fr; return;
+    }
+    if (nseen == 1024) { if (!full++) printf("smo_hud: 1024 picture panes named; no more\n"); return; }
+    seen[nseen].h = hsh; seen[nseen].last = fr; nseen++;
+    printf("smo_hud: frame %lld: picture \"%s\" drawn first (at %.0f, %.0f, size %.0f x %.0f)\n", fr, name, pane_f(pane + 0x70 + 12), pane_f(pane + 0x70 + 28), pane_f(pane + 0x50), pane_f(pane + 0x54));
+}
+void __wrap_f_4000b0a798(Ctx *c) {
+#ifdef SMO_IOS
+    hud_note(c->x[0]);
+#endif
+    if (capture_hidden(c->x[0])) return; widened_call(c, __real_f_4000b0a798);
+}     /* nn::ui2d::Picture::DrawSelf(this, DrawInfo &, CommandBuffer &) */
 void __wrap_f_4000b14150(Ctx *c) { widened_call(c, __real_f_4000b14150); }     /* nn::ui2d::Window::Calculate: a full-screen window pane (a frame or a backdrop) as a picture */
 void __wrap_f_4000b14ab4(Ctx *c) { widened_call(c, __real_f_4000b14ab4); }     /* nn::ui2d::Window::DrawSelf */
