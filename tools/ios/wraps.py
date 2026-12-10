@@ -53,10 +53,18 @@ def apply(lift_dir, extra_files=()):
                 continue
         if len(owners) != 1:
             sys.exit('wraps: %s is defined in %d lifted files (one expected): was it lifted? (%s)' % (n, len(owners), ', '.join(map(os.path.basename, owners))))
+        sig = definition.search(text[owners[0]]).group(0)[:-2].rstrip()      # "void f_X(Ctx *restrict c...)"
         for f in files:
             new = word.sub(('__real_' if f == owners[0] else '__wrap_') + n, text[f])
             if new != text[f]:
                 text[f] = new
+        # its own file may call it above its definition (funcs.h now declares only __wrap_): a prototype after the includes
+        o = text[owners[0]]
+        proto = sig.replace(n, '__real_' + n) + ';\n'
+        last = 0
+        for m in re.finditer(r'^#include .*\n', o, re.M):
+            last = m.end()
+        text[owners[0]] = o[:last] + proto + o[last:]
         done += 1
     for f in files:
         with open(f, 'w', encoding='latin-1', newline='\n') as h:
