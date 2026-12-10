@@ -130,6 +130,9 @@ static int full_mode(uint64_t pane, float *kout) {
     pane_name(pane, name, sizeof name);
     int mode;
     if (strstr(name, "Movie")) mode = FULL_NONE;
+    /* 2026-12-10: PicCaptureUse* show a capture the layout takes of the scene under it now (the pause menu's backdrop; no
+     * al::ScreenCapture, so smo_capture_was_wide still told of the title's capture and the backdrop was kept 16:9, then hidden) */
+    else if (!strncmp(name, "PicCaptureUse", 13)) mode = FULL_WIDTH;
     else if (!strncmp(name, "PicCapture", 10)) mode = smo_capture_was_wide() ? FULL_WIDTH : FULL_NONE;
     else if (eh < ew * (9.0f / 16.0f) * 0.5f) mode = FULL_WIDTH;     /* a band */
     else if (ew / eh > 1.6f && ew / eh < 2.0f) mode = FULL_WIDTH;     /* 16:9: exactly the frame buffer once widened. Grown on both
@@ -170,9 +173,10 @@ void __wrap_f_4000b0a35c(Ctx *c) { widened_call(c, __real_f_4000b0a35c); }     /
  * menu stayed behind the text for the whole load. Such a capture is not drawn: what is under it is the cleared frame. */
 static int capture_hidden(uint64_t pane) {         /* also the other way: a capture of a widened scene (a squeezed picture) shown in a 16:9 one, as on the way back to the title */
     if (!ws_on() || !g_ws_active || smo_capture_was_wide()) return 0;    /* only a 16:9 capture in a widened scene (the other way hid the title's save-menu backdrop, 2026-12-02) */
-    char name[12];
+    char name[26];
     pane_name(pane, name, sizeof name);
     if (strncmp(name, "PicCapture", 10)) return 0;
+    if (!strncmp(name, "PicCaptureUse", 13)) return 0;      /* the scene as it is now (full_mode), never an old capture */
     /* 2026-12-10: only a capture that covers the screen. The coin counters draw their digits and coin into a capture of their
      * own and show it in small panes of the same family (PicCaptureUse00..03, 128 x 128 at the top left): those were hidden
      * here until a capture had been taken in a widened scene (a trip to another kingdom), so Cap Kingdom showed the counters'
