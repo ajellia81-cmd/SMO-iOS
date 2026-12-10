@@ -190,6 +190,21 @@ static void hud_note(uint64_t pane) {
     uint64_t hsh = 1469598103934665603ull;
     for (int i = 0; name[i]; i++) hsh = (hsh ^ (uint8_t)name[i]) * 1099511628211ull;
     long long fr = nvn_front_frame_next();
+    {   /* the top-left corner (the coin counter): every such pane once every 300 frames with its scale on the screen (its global
+         * matrix) and the bytes after its size (nnheaders Pane.h: flag, alpha, global alpha) */
+        float tx = pane_f(pane + 0x70 + 12), ty = pane_f(pane + 0x70 + 28);
+        static long long window; static uint64_t done[64]; static int ndone;
+        if (fr / 300 != window) { window = fr / 300; ndone = 0; }
+        if (tx < -300.0f && ty > 180.0f && ndone < 64) {
+            int dup = 0; for (int i = 0; i < ndone; i++) dup |= done[i] == hsh;
+            if (!dup) {
+                done[ndone++] = hsh;
+                uint32_t fl = rd32(pane + 0x58);
+                printf("smo_hud: frame %lld: top-left \"%s\" at (%.0f, %.0f) scale %.2f x %.2f, flag 0x%02x alpha %u global alpha %u\n", fr, name, tx, ty,
+                       pane_f(pane + 0x70), pane_f(pane + 0x70 + 20), fl & 0xff, (fl >> 8) & 0xff, (fl >> 16) & 0xff);
+            }
+        }
+    }
     for (int i = 0; i < nseen; i++) if (seen[i].h == hsh) {
         if (fr - seen[i].last > 600) printf("smo_hud: frame %lld: picture \"%s\" drawn again (at %.0f, %.0f) after %lld frames\n", fr, name, pane_f(pane + 0x70 + 12), pane_f(pane + 0x70 + 28), fr - seen[i].last);
         seen[i].last = fr; return;
