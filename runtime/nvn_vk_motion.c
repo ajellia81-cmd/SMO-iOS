@@ -775,7 +775,10 @@ static void fg_drop_image(void) {
     g_fg_img = VK_NULL_HANDLE;
 }
 static int fg_image(VTex *vt) {                    /* the made frame's image: the window texture's size and format */
-    if (g_fg_img && g_fgvt.t == vt->t && g_fgvt.w == vt->w && g_fgvt.h == vt->h && g_fgvt.fmt == vt->fmt) return 1;
+    /* 2026-12-10: the window takes its 3 textures in turn, so asking for the same texture made the image again (after a wait for
+     * the whole GPU, cmd_wait_all) at every made frame: b86c08ab, 300 such waits in 300 frames, 4 to 5 ms each. Only the size and
+     * format matter for the image; the texture it stands for is just noted. */
+    if (g_fg_img && g_fgvt.w == vt->w && g_fgvt.h == vt->h && g_fgvt.fmt == vt->fmt && g_fgvt.samples == vt->samples) { g_fgvt.t = vt->t; return 1; }
     fg_drop_image();
     VkFormat raw = fg_raw(vt->fmt);
     if (!raw || vt->samples != 1 || vt->is3d || vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
