@@ -235,6 +235,7 @@ static int opt_key(GfxOptions *o, const char *key, const char *val) {
     else if (!plat_stricmp(key, "steady_speed")) o->steady = !plat_stricmp(val, "on") || !strcmp(val, "1");
     else if (!plat_stricmp(key, "frame_generation")) o->framegen = !plat_stricmp(val, "on") || !strcmp(val, "1") ? 1 : !plat_stricmp(val, "auto") ? 2 : 0;
     else if (!plat_stricmp(key, "frame_generation_quality")) o->fg_fast = !plat_stricmp(val, "fast");
+    else if (!plat_stricmp(key, "dynamic_upscaling")) o->dynup = plat_stricmp(val, "off") != 0;
     else if (!plat_stricmp(key, "cpu_cores")) o->free_cores = !plat_stricmp(val, "free");
     else if (!plat_stricmp(key, "fps_cap")) { int v = (int)(atof(val) + 0.5); o->fps_cap = v >= 10 && v < 60 ? v : 0; }
     else if (!plat_stricmp(key, "sharpening")) { float v = (float)atof(val); o->sharpen = v < 0 ? 0 : v > 100 ? 1.0f : v / 100.0f; }
@@ -273,7 +274,7 @@ static void opt_load(void) {
     o->widescreen = 1;      /* 0.5.5: on by default (smo_widescreen.c); graphics.ini widescreen = off turns it off */
     o->width = 1280; o->height = 720; o->scale = 0.0f; o->window_mode = 3; o->fps_counter = 1; o->dynres = 1; o->boost = 1; o->diag_off = 1; o->fsr_sharp = 0.9f; o->gsr_sharp = 0.5f; o->fps_size = 1.0f;
 #if defined(SMO_IOS)
-    o->present = 1; o->scale = -1.0f; o->boost = 2; o->fxaa = 0; o->sharpen = 0.0f; o->framegen = 1;     /* iOS port: as DEF_* above (vsync = on, resolution_scale = screen, the Switch's picture, frame generation on) */
+    o->present = 1; o->scale = -1.0f; o->boost = 2; o->fxaa = 0; o->sharpen = 0.0f; o->framegen = 1; o->dynup = 1;     /* iOS port: as DEF_* above (vsync = on, resolution_scale = screen, the Switch's picture, frame generation on) */
 #elif defined(__ANDROID__)
     o->present = 3; o->scale = 1.0f; o->boost = 2; o->fxaa = 1; o->sharpen = 0.75f;      /* as DEF_* above: a file without these keys */
 #endif
@@ -362,6 +363,7 @@ void gfx_options_reload_live(void) {
     g_opt.upscaler = t.upscaler; g_opt.fsr_sharp = t.fsr_sharp; g_opt.gsr_sharp = t.gsr_sharp; g_opt.sharpen = t.sharpen; g_opt.fxaa = t.fxaa; g_opt.fps_counter = t.fps_counter; g_opt.fps_avg = t.fps_avg; g_opt.fps_low = t.fps_low; g_opt.frame_time = t.frame_time; g_opt.ov_gpu = t.ov_gpu; g_opt.ov_cpu = t.ov_cpu; g_opt.ov_bat = t.ov_bat; g_opt.ov_soc = t.ov_soc; g_opt.ov_ram = t.ov_ram; g_opt.ov_drv = t.ov_drv; g_opt.ov_thr = t.ov_thr; g_opt.ov_graph = t.ov_graph; g_opt.fps_size = t.fps_size; g_opt.steady = t.steady;
     g_opt.framegen = t.framegen;                   /* 0.3.12: nvn_vk_motion.c fg_update switches it at the next real frame */
     g_opt.fg_fast = t.fg_fast;
+    g_opt.dynup = t.dynup;
     static const char *k_up[] = {"bilinear", "gsr", "fsr", "bicubic"};
     printf("graphics options: changed in the game: upscaling=%s fsr_sharpness=%.0f gsr_sharpness=%.0f sharpening=%.0f anti_aliasing=%s fps_counter=%s steady_speed=%s fps_cap=%d frame_generation=%s frame_generation_quality=%s\n", k_up[t.upscaler & 3],
            100.0f * t.fsr_sharp, 100.0f * t.gsr_sharp, 100.0f * t.sharpen, t.fxaa ? "fxaa" : "off", t.fps_counter ? "on" : "off", t.steady ? "on" : "off", t.fps_cap ? t.fps_cap : 60, t.framegen == 2 ? "auto" : t.framegen ? "on" : "off", t.fg_fast ? "fast" : "high");

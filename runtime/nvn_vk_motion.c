@@ -863,8 +863,18 @@ static void fg_auto_tick(void) {
  * shown for two 120 Hz refreshes (60 fps as without frame generation), and they come back when the GPU has room again.
  * Measured each second: the GPU's busy time per real frame (with the made one while they run). */
 static int g_fg_paused;
+/* 2026-12-10, dynamic upscaling (graphics.ini dynamic_upscaling, a row of the Recomp menu, on by default): the game's own dynamic
+ * resolution measures only its own GPU work, not the made frames (2-3 ms a pair), so in heavy scenes (13.5-15 ms a real frame) the
+ * made frames paused and the screen fell from 120 to 60. Here the GPU's busy time per real frame, the made one counted, caps the
+ * 3D's width (smo_quality.c res_hold takes the smaller of this and the game's cap, one step of 96 a second at most): over 13.0 ms
+ * or 5 % of real frames late one step down, under 10.5 ms one up, 960 of 1600 (60 %) at least; the game enlarges the 3D to the
+ * window as on the console, the present pass sharpens it while it is smaller (nvn_vk_draw.c), the HUD stays at full size. The made
+ * frames pause only once the width is at its least. (Witch-Time-iOS, the same day: 100/90/80/70/60 %, FSR 3.1 too costly on the
+ * iPhone, a linear step up and RCAS.) Off, or frame generation off: no cap of ours. */
+volatile uint32_t g_ios_gpu_cap_w;                 /* 0: no cap of ours */
+#define DYN_MIN_W 960
 static void fg_ios_tick(void) {
-    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; return; }
+    if (!fg_on() || ios_display_hz() < 90 || g_ts_on <= 0) { g_fg_paused = 0; g_ios_gpu_cap_w = 0; return; }
     static int64_t last, win_start; static double busy0 = -1; static int n, late, calm;
     int64_t now = tk(); double f = (double)plat_qpf();
     double ms = last ? (double)(now - last) * 1000.0 / f : 0;
@@ -881,8 +891,17 @@ static void fg_ios_tick(void) {
      * GPU + frame generation < 15.0 ms for 2 s, and every 10 s paused they are tried again (a try that is late again pauses
      * them at once, without a line). */
     static int trying, paused_s;
+    int dyn = gfx_options()->dynup;
+    if (!dyn) g_ios_gpu_cap_w = 0;
+    if (dyn && !g_fg_paused) {                     /* the 3D's width first */
+        uint32_t cap = g_ios_gpu_cap_w ? g_ios_gpu_cap_w : 1600;
+        if ((gpu > 13.0 || latef > 0.05) && cap > DYN_MIN_W) {
+            cap = cap - 96 < DYN_MIN_W ? DYN_MIN_W : cap - 96; g_ios_gpu_cap_w = cap;
+            static int nl; if (nl++ < 200) printf("nvn_vk_fg: dynamic upscaling: the GPU needs %.1f ms a real frame with the made one (%.0f%% late): the 3D at most %u of 1600 wide\n", gpu, 100.0 * latef, cap);
+        } else if (gpu < 10.5 && latef < 0.02 && g_ios_gpu_cap_w) { cap += 96; g_ios_gpu_cap_w = cap >= 1600 ? 0 : cap; }
+    }
     if (!g_fg_paused) {
-        if (latef > 0.10 && gpu > 12.5) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */
+        if (latef > 0.10 && gpu > 12.5 && (!dyn || (g_ios_gpu_cap_w && g_ios_gpu_cap_w <= DYN_MIN_W))) {      /* 2026-12-06: 15 ms was never reached in the fog (14.2-15.1 ms, 54 fps with frame generation): the render thread waits for the GPU at the made frame, so the GPU has less than 16.7 ms */
             g_fg_paused = 1; calm = 0; paused_s = 0;
             if (!trying) printf("nvn_vk_fg: made frames paused: the GPU needs %.1f ms a real frame with them (%.0f%% of real frames late): 60 fps, each frame shown twice at 120 Hz\n", gpu, 100.0 * latef);
         } else if (trying && ++trying > 3) { trying = 0; printf("nvn_vk_fg: made frames again (tried after a pause): the GPU needs %.1f ms a real frame with them\n", gpu); }

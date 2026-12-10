@@ -183,6 +183,8 @@ static NSMutableDictionary<NSString *, NSString *> *g_started;      /* the resta
     [_rows addObject:[self choice:0 key:"frame_generation" label:@"Frame generation (120 Hz)" vals:@[@"on", @"off"] names:@[@"On", @"Off"] def:@"on" picture:YES restart:NO]];
     [_rows addObject:[self choice:0 key:"frame_generation_quality" label:@"Frame generation quality" vals:@[@"high", @"fast"] names:@[@"High", @"Fast"] def:@"high" picture:YES restart:NO]];
     [_rows addObject:[self note:@"On: the screen runs at 120 Hz, a made frame after each of the game\u2019s 60. Off: 60 Hz."]];
+    [_rows addObject:[self toggle:0 key:"dynamic_upscaling" label:@"Dynamic upscaling (keeps 120 fps)" def:@"on" picture:YES restart:NO]];
+    [_rows addObject:[self note:@"With frame generation: the 3D is drawn smaller when the GPU runs short (down to 60%), enlarged and sharpened; the HUD stays sharp."]];
     [_rows addObject:[self header:@"Performance overlay"]];
     struct { const char *k; NSString *l; const char *d; } ov[] = {
         {"fps_counter", @"FPS", "on"}, {"frame_time", @"Frame time", "off"}, {"overlay_gpu", @"GPU time", "off"},

@@ -6292,6 +6292,18 @@ static VkImageView up_easu(VkImageView src, const int *s4, int pw, int ph) {
     image_barrier(g_up.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return g_up.view;
 }
+/* iOS (2026-12-10): the present pass's sharpening. With dynamic upscaling, while the 3D is drawn below its full width
+ * (smo_quality.c smo_render_share) the game's enlarged picture is sharpened, at least 30 % (more as the share falls, 45 % at
+ * 60 %); otherwise graphics.ini's sharpening. */
+static float present_sharpen(void) {
+    float s = gfx_options()->sharpen;
+#ifdef SMO_IOS
+    float smo_render_share(void);
+    float sh = smo_render_share();
+    if (gfx_options()->dynup && sh < 0.97f) { float d = 0.30f + 0.375f * (0.97f - sh); if (d > 0.45f) d = 0.45f; if (d > s) s = d; }
+#endif
+    return s;
+}
 /* the upscaler in use (graphics.ini upscaling; SMO_UPSCALE=bilinear|bicubic|fsr|gsr wins): 0 bilinear, 1 gsr, 2 fsr, 3 bicubic */
 static int up_mode(void) {                        /* 0.2.3: read every frame, the in-game menu changes it (gfx_options_reload_live); SMO_UPSCALE fixes it for a test */
     static int env = -2, last = -1;
@@ -6542,7 +6554,7 @@ static int present_pass(uint32_t index, VTex *vt, const int *s4) {
         if (show_fps < 0) show_fps = getenv("SMO_FPS") ? atoi(getenv("SMO_FPS")) != 0 : 2;      /* 2: as graphics.ini says, read every frame (the in-game menu changes it) */
         int fps_on = show_fps == 2 ? gfx_options()->fps_counter : show_fps;      /* 0.2.3: the app draws the counter (GameActivity's overlay) */      /* graphics.ini fps_counter (the launcher) */
         int BWo = (int)V.extent.width, BHo = (int)V.extent.height;
-        ob.info2[0] = gfx_options()->sharpen;
+        ob.info2[0] = present_sharpen();
         ob.info2[1] = (float)(pmode = um == 2 && !fsr_on ? 0 : um);      /* the upscaler (up_mode); FSR as bilinear in a frame it does not enlarge */
         ob.info2[2] = um == 2 ? exp2f(-2.0f * (1.0f - gfx_options()->fsr_sharp)) : 1.0f + 2.0f * gfx_options()->gsr_sharp;      /* RCAS: 2^-stops, 0..2 stops; GSR: edge sharpness 1..3 */
         ob.info[0] = (float)n + (gfx_options()->fxaa ? 100.0f : 0.0f); ob.info[1] = -1.0f;
@@ -6611,7 +6623,7 @@ static int present_pass(uint32_t index, VTex *vt, const int *s4) {
     VkRect2D sc = {{0, 0}, V.extent};
     {   /* 0.3.1: supersampling only where the picture is larger than its place; sharpening only where the upscaler is not its own */
         int ss = !fsr_on && ((int64_t)s4[2] * 100 > (int64_t)pw * 105 || (int64_t)s4[3] * 100 > (int64_t)ph * 105);
-        int sh = gfx_options()->sharpen > 0.0f && pmode != 2;
+        int sh = present_sharpen() > 0.0f && pmode != 2;
         vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp_mode_pipe(V.format.format, pp_key(pmode, gfx_options()->fxaa, sh, ss, ptext), p));
     }
     vkCmdSetViewport(R.cmd, 0, 1, &vpt); vkCmdSetScissor(R.cmd, 0, 1, &sc);

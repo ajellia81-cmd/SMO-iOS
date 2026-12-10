@@ -16,6 +16,7 @@
 void __real_f_4000a58394(Ctx *c);
 static int g_full = -1;
 static volatile uint32_t g_rs_in_w, g_rs_w, g_rs_h;  /* 0.3: smo_render_size */
+static volatile float g_share = 1.0f;
 
 /* 0.1.8: with real GPU timers (0.1.7) the game's controller moved its cap about 5 times a second on a phone (S24 Ultra, 60 fps
  * mode: 300 changes in a minute), between 800 and 1600 wide, and the game makes its render targets again at each new size:
@@ -68,6 +69,12 @@ static void res_hold(uint64_t out, uint64_t in) {
         return;
     }
     if (fix) { w = (uint32_t)fix < iw ? (uint32_t)fix : iw; wr32(out, w); wr32(out + 4, (uint32_t)((uint64_t)w * ih / iw)); return; }
+#ifdef SMO_IOS
+    {   extern volatile uint32_t g_ios_gpu_cap_w;  /* nvn_vk_motion.c fg_ios_tick: dynamic upscaling, the made frames counted */
+        uint32_t gc = g_ios_gpu_cap_w;
+        if (gc && gc < w) w = gc;
+    }
+#endif
     if (!held_w) { held_w = w; want_dir = 0; return; }
     int dir = w < held_w ? -1 : w > held_w ? 1 : 0;
     int64_t now = plat_qpc(), ms = plat_qpf() / 1000;
@@ -82,7 +89,9 @@ static void res_hold(uint64_t out, uint64_t in) {
         if (++changes <= 300) { printf("smo_quality: render size now %u wide (change %lld, next step up after %d s of room)\n", held_w, changes, g_up_ms / 1000); fflush(stdout); }
     }
     wr32(out, held_w); wr32(out + 4, (uint32_t)((uint64_t)held_w * ih / iw));
+    g_share = main_w ? (float)held_w / (float)main_w : 1.0f;
 }
+float smo_render_share(void) { return g_share; }   /* the main view's held width over the width it asks for (1: full size); nvn_vk_draw.c's sharpening */
 
 void __wrap_f_4000a58394(Ctx *c) {
     uint64_t out = c->x[1], in = c->x[2], view = c->x[3];

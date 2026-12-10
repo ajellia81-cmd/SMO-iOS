@@ -36,6 +36,7 @@ typedef struct {
     int boost;               /* boost = auto (default, 1) | on (2, always) | off (0): the frame's threads keep their CPUs' clocks up while frames are late (Android, android_perf.c) */
     int framegen;            /* frame_generation = off (default, 0) | on (1) | auto (2): a frame made after each real frame (nvn_vk_motion.c; 0.3.12; auto 0.3.22: fg_auto_tick); live; env SMO_VK_FRAMEGEN wins */
     int free_cores;          /* cpu_cores = fixed (default, 0) | free (1): the console core model off, Android places the game's threads (os_threads.c; 0.4.1); at start */
+    int dynup;               /* iOS: dynamic_upscaling = on (default) | off: with frame generation the 3D's width follows the GPU so a real and a made frame fit in 1/60 s (nvn_vk_motion.c fg_ios_tick, smo_quality.c), the picture sharpened when it is smaller; live */
     int fg_fast;             /* frame_generation_quality = high (default, 0) | fast (1): made frames moved along the camera only (no moving objects, no forward pass; 0.3.22); live */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
